@@ -72,13 +72,7 @@ public partial class Search
             if (ids.Any(key => key <= 0 || !_rows.TryGetValue(key, out var old) ||
                 !fresh.Any(x => x.Id == key && x.Name == old.Name && x.CanReturn == 1)))
                 throw new FormatException("Выбранные темы изменились или недоступны. Обновите дерево.");
-            object payload = id.HasValue ? id.Value : ids;
-            if (!id.HasValue && (entry.ReturnFormat == "items" || entry.ReturnFormat == null && entry.ReturnOrigin != null &&
-                Config.GetSection("Themes:LabelReturnOrigins").GetChildren().Any(x => x.Value == entry.ReturnOrigin)))
-            {
-                var captions = fresh.ToDictionary(row => row.Id, row => row.Name);
-                payload = ids.Select(key => new { value = key, label = captions[key] }).ToArray();
-            }
+            var payload = SearchEntry.Payload(entry.ReturnFormat, id, ids, key => _rows[key].Name);
             sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, entry.RequestId, payload);
             if (!sent && !token.IsCancellationRequested)
                 Snackbar.Add("Окно не подтвердило выбор. Проверьте получателя и повторите отправку.", Severity.Warning);

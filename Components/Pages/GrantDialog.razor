@@ -109,7 +109,7 @@
     private async Task<ClaySelectExternalResult<Employee,int?>?> ChooseAsync(ClaySelectAdvancedSearchContext context)
     {
         if (Uri.TryCreate(Config["URI_user_search"],UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https")
-            await Advanced.OpenAcknowledgedAsync<Employee,int?>(ThemeEmployeeSource.SearchUrl(uri,context.SearchText),
+            await Advanced.OpenItemAsync<Employee,int?>(ThemeEmployeeSource.SearchUrl(uri,context.SearchText), (id, name) => new() { Id=id, Name=name },
                 context.ApplyAsync,_life.Token);
         else _error="Не задан адрес поиска сотрудников.";
         return null;

@@ -260,7 +260,8 @@
             if (version != _version) return;
             if (!ListEntry.CanSend(_rows, fresh, ids))
                 throw new FormatException("Список изменился. Обновите страницу и повторите выбор.");
-            object payload = id.HasValue ? id.Value : ids;
+            var captions = fresh.ToDictionary(x => x.Id, x => x.Name);
+            var payload = SearchEntry.Payload(_entry.ReturnFormat, id, ids, key => captions[key]);
             sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _life.Token, _entry.RequestId, payload);
             if (!sent && version == _version) _error = "Не удалось передать выбор вызывающему окну.";
         }

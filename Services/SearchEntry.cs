@@ -33,10 +33,7 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
     public string? FallbackTree { get; init; }
     /// <summary>Идентификатор вызова ClaySelect.</summary>
     public string? RequestId { get; init; }
-    /// <summary>Проверенный источник окна, для выбора формата результата.</summary>
-    public string? ReturnOrigin { get; init; }
-
-    /// <summary>Явный формат множественного выбора, если его задал вызывающий клиент.</summary>
+    /// <summary>Явный формат выбора. Отсутствие параметра сохраняет формат legacy.</summary>
     public string? ReturnFormat { get; init; }
 
     /// <summary>Ссылка на шаблон обращения. Значения из адреса кодируются один раз.</summary>
@@ -98,17 +95,25 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
             mode = SearchMode.Assignments;
         }
         var request = ValidateTransport(address, trustedOrigins, mode, Flag("add"), Read);
-        var format = Read("returnFormat");
-        if (format != null && (mode != SearchMode.Multiple || request == null || format is not ("items" or "ids")))
-            throw new FormatException("Недопустимый формат возврата тем.");
+        var format = ParseFormat(Read("returnFormat"), request);
         var selected = Read("selectedid") is { Length: > 0 } ids
             ? ids.Split(',').Select(x => Code(x.Trim(), assignments ? 0 : 1)).Distinct().ToArray() : [];
         return new(mode, catalog, recipient, Read("clid") is string client ? Code(client, 0) : null,
             selected, Read("search") ?? "", Flag("add"))
         {
             RequestText = Read("pText"), RequestCode = Read("pID"),
-            FixedTree = Read("ThemeTreeTemplate"), FallbackTree = Read("_ThemeTreeTemplate"), RequestId = request, ReturnOrigin = Read("returnOrigin"), ReturnFormat = format
+            FixedTree = Read("ThemeTreeTemplate"), FallbackTree = Read("_ThemeTreeTemplate"), RequestId = request, ReturnFormat = format
         };
+    }
+
+    internal static string? ParseFormat(string? format, string? request) =>
+        format == null || request != null && format is "items" or "ids"
+            ? format : throw new FormatException("Недопустимый формат возврата.");
+
+    internal static object Payload(string? format, int? single, int[] ids, Func<int,string> label)
+    {
+        if (format == "items") return ids.Select(id => new { value = id, label = label(id) }).ToArray();
+        return single.HasValue ? single.Value : ids;
     }
 
     internal static string? ValidateTransport(Uri address, IEnumerable<string>? trustedOrigins, SearchMode mode,

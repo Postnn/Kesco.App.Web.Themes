@@ -1,3 +1,5 @@
+@page "/add"
+@page "/add.aspx"
 @page "/filter"
 @page "/filter.aspx"
 @using Clayzor.Lib.DALC
@@ -10,6 +12,7 @@
 @inject IConfiguration Config
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
+@inject IJSRuntime JS
 @inject Clayzor.Lib.Web.Controls.Services.ClaySelectAdvancedSearchService AdvancedSearch
 @inject AuthenticationStateProvider Auth
 @inject PersonTypeLookup Lookup
@@ -18,7 +21,13 @@
 
 @if (Caller == null)
 {
-    <ClaySearchPage Title="@Title" Commands="RefreshButton" ChildContent="Results" />
+    <ClaySearchPage Title="@Title" Commands="RefreshButton">
+        <ChildContent>
+            <ClayEditorFocusScope @ref="_focus" Label="@Title" Ready="_ready" AdvanceOnEnter="true">
+                <div @onkeydown="HandleKeyAsync">@Results</div>
+            </ClayEditorFocusScope>
+        </ChildContent>
+    </ClaySearchPage>
 }
 else
 {
@@ -26,31 +35,52 @@ else
         <MudText Typo="Typo.h6">@Title</MudText>
         @RefreshButton
     </div>
-    <ClayEditorFocusScope Label="@Title" Ready="_ready" AdvanceOnEnter="true">
+    <ClayEditorFocusScope @ref="_focus" Label="@Title" Ready="_ready" AdvanceOnEnter="true">
         @Results
     </ClayEditorFocusScope>
 }
 
 @code {
     private RenderFragment RefreshButton => @<div class="d-flex align-center gap-2">
-        @if (Criteria.Action != AssignmentAction.None)
+        @if (_single)
+        {
+            <ClayToolbarButton Options="_save" Disabled="@(!CanIssue)" OnClick="IssueAsync" />
+            <ClayToolbarButton Options="_cancel" Disabled="@(_changing || _finished)" OnClick="CancelGrantAsync" />
+        }
+        else if (Criteria.Action != AssignmentAction.None)
         {
             <ClayToolbarButton Options="_add" Disabled="@(!CanAdd)" OnClick="AddAsync" />
         }
+        @if (!_single || !_finished)
+        {
         <ClayButton Text="Обновить" Icon="@Icons.Material.Filled.Refresh"
         Disabled="@(_busy || !_ready || _changing)" OnClick="RefreshAsync" />
+        }
     </div>;
 
     private RenderFragment Results => @<div>
-        @if (_ready)
+        @if (_finished)
         {
-            <div class="theme-assignment-fields mb-2">
+            <MudText>@(_saved ? "Право выдано." : "Выдача права отменена.")</MudText>
+        }
+        @if (_ready && !_finished)
+        {
+            <div class="@(_single ? "theme-list-catalog d-flex flex-column gap-2 mb-2" : "theme-assignment-fields mb-2")" inert="@_changing">
                 <ClaySelect TItem="Employee" TValue="int?" DataSource="_employees" Options="_empOptions" AdvancedSearch="OpenEmployeeSearchAsync"
                     ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_employee" ValueChanged="EmployeeChanged" />
                 <ClaySelect TItem="PersonTypeOption" TValue="int?" DataSource="_catalogs" Options="_catOptions"
                     ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_catalog" ValueChanged="CatalogChanged" />
                 <ClaySelect @key="_catalog" TItem="PersonTypeOption" TValue="int?" DataSource="_themes" Options="_themeOptions" AdvancedSearch="OpenThemeSearchAsync"
                     ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_theme" ValueChanged="ThemeChanged" />
+                @if (_single)
+                {
+                    <ClayCheckbox State="_delegate" StateChanged="@(x => _delegate = x == true && CanDelegate)"
+                                  Disabled="@(!CanDelegate)" Label="Может давать права" />
+                    @if (_loaded && SelectedScope is not null)
+                    {
+                        <MudText>@ScopeDescription</MudText>
+                    }
+                }
             </div>
         }
         @if (_warning != null)
@@ -65,7 +95,7 @@ else
         {
             <MudProgressLinear Indeterminate="true" aria-label="Загрузка назначений" />
         }
-        @if (_loaded)
+        @if (_loaded && !_single)
         {
             <ClayGrid TEntity="ThemeAssignment" Items="@PageRows" Options="_grid" PageNumber="_page" TotalCount="_rows.Length" OnQueryChanged="PageChanged">
                 <ColumnDefs>
@@ -124,6 +154,7 @@ else
     private readonly ClaySelectOptions _themeOptions = new() { Label="Тема", AutoSelectSingle=true, AlwaysShowAdvancedSearch=true };
     private readonly ClayGridOptions _grid = new() { Id="theme-assignments", PageSize=20, AutoHeight=true, ShowToolbar=false,
         ShowAddButton=false, EmptyText="Нет назначений" };
+    private PersonTypeOption? _incomingTheme;
     private int? _employee, _catalog, _theme;
     private int _page=1, _version;
     private bool _ready, _loaded, _busy=true;
@@ -147,25 +178,9 @@ else
         return Uri.TryCreate(Config[key], UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.AbsoluteUri : null;
     }
 
-    private IEnumerable<ThemeAssignment> PageRows
-    {
-        get
-        {
-            IOrderedEnumerable<ThemeAssignment>? sorted = null;
-            foreach (var sort in _sort)
-            {
-                object? Key(ThemeAssignment row) => sort.Column switch
-                {
-                    "Responsible" => row.Responsible, "Catalog" => row.Catalog, "Theme" => row.Theme,
-                    "Author" => row.Author, "Edited" => row.Edited, _ => row.EmployeeName
-                };
-                sorted = sorted == null ? sort.Desc ? _rows.OrderByDescending(Key) : _rows.OrderBy(Key)
-                    : sort.Desc ? sorted.ThenByDescending(Key) : sorted.ThenBy(Key);
-            }
-            return (sorted ?? _rows.OrderBy(x => x.EmployeeName)).ThenBy(x=>x.Id)
-                .Skip((_page-1)*_grid.PageSize).Take(_grid.PageSize);
-        }
-    }
+    private ClayEditorFocusScope? _focus;
+    private IEnumerable<ThemeAssignment> PageRows =>
+        Kesco.App.Web.Themes.Services.AssignmentPage.Read(_rows, _sort, _page, _grid.PageSize);
 
     private void PageChanged(ClayDataQuery query)
     {
@@ -183,7 +198,11 @@ else
     protected override async Task OnParametersSetAsync()
     {
         if (!RendererInfo.IsInteractive || Caller != null && _ready) return;
-        Title = "Права на типы лиц";
+        var address = new Uri(Navigation.Uri);
+        _single = Caller == null && Path.GetFileNameWithoutExtension(address.AbsolutePath).Equals("add",StringComparison.OrdinalIgnoreCase);
+        _finished = _delegate = false;
+        _empOptions.Required = _catOptions.Required = _themeOptions.Required = _single;
+        Title = _single ? "Выдача права на типы лиц" : "Права на типы лиц";
         var version = ++_version;
         _ready = _loaded = false;
         _error = null;
@@ -191,13 +210,21 @@ else
         _busy = true;
         try
         {
-            if (Caller == null)
+            if (_single)
+            {
+                var input = Kesco.App.Web.Themes.Services.GrantEntry.Parse(address);
+                (_employee, _catalog, _theme) = (input.Employee, input.Catalog, input.Theme);
+            }
+            else if (Caller == null)
             {
                 var query = Clayzor.Lib.Web.Controls.Services.ClayPageQuery.Parse(new Uri(Navigation.Uri), "cat", "th", "clid", "_catid");
                 if (query.ContainsKey("_catid")) throw new FormatException("Неподдерживаемое ограничение каталога.");
             }
-            _catalog = Caller == null ? Parse(Cat) : InitialCatalog;
-            _theme = Caller == null ? Parse(Th) : InitialTheme;
+            if (!_single)
+            {
+                _catalog = Caller == null ? Parse(Cat) : InitialCatalog;
+                _theme = Caller == null ? Parse(Th) : InitialTheme;
+            }
             CurrentUser ??= Caller;
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             if (string.IsNullOrWhiteSpace(login)) throw new FormatException("Не определён пользователь.");
@@ -224,7 +251,15 @@ else
         if (int.TryParse(client, out var clid) && clid >= 0) query["clid"] = clid.ToString();
         if (_catalog is > 0) query["catid"] = _catalog.Value.ToString();
         var url = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Search.aspx").AbsoluteUri, query);
-        await AdvancedSearch.OpenAcknowledgedAsync<PersonTypeOption, int?>(url, context.ApplyAsync, _life.Token);
+        var catalog = _catalog;
+        await AdvancedSearch.OpenItemAsync<PersonTypeOption, int?>(url, (id, name) => new() { Id=id, Name=name },
+            async (result, token) =>
+            {
+                if (catalog != _catalog) return ClaySelectReturnDecision.Rejected;
+                _incomingTheme = result.Item;
+                try { return await context.ApplyAsync(result, token); }
+                finally { _incomingTheme = null; }
+            }, _life.Token);
         return null;
     }
 
@@ -237,7 +272,7 @@ else
             return null;
         }
         var url = ThemeEmployeeSource.SearchUrl(address, context.SearchText);
-        await AdvancedSearch.OpenAcknowledgedAsync<Employee, int?>(url, context.ApplyAsync, _life.Token);
+        await AdvancedSearch.OpenItemAsync<Employee, int?>(url, (id, name) => new() { Id=id, Name=name }, context.ApplyAsync, _life.Token);
         return null;
     }
 
@@ -248,6 +283,7 @@ else
         // При потере фокуса ClaySelect может повторно подтвердить тот же каталог.
         if (_catalog == id) return;
         _catalog = id;
+        if (_single) _theme = null;
         await _themes.SetCatalogAsync(id is int value ? new CatalogKey(value) : null,null);
         await RefreshAsync();
     }
@@ -256,20 +292,21 @@ else
     {
         var version = ++_version;
         _error = null;
-        _rows = [];
-        _page = 1;
+        _delegate = false;
+        if (!_changing) _page = 1;
         _loaded = false;
-        Title = "Права на типы лиц";
+        Title = _single ? "Выдача права на типы лиц" : "Права на типы лиц";
         _warning = null;
         _eligible = false;
         var filter = new AssignmentFilter(_employee,_catalog,_theme);
         _busy = !filter.Empty;
-        if (filter.Empty) return;
+        if (filter.Empty) { _rows = []; return; }
         try
         {
             var token = _life.Token;
             var cat = await _catalogs.GetByIdAsync(filter.Catalog,token);
-            var theme = await _themes.GetByIdAsync(filter.Theme,token);
+            var theme = _incomingTheme is { } selected && selected.Id == filter.Theme
+                ? selected : await _themes.GetByIdAsync(filter.Theme,token);
             var employee = await _employees.GetByIdAsync(filter.Employee,token);
             if (version != _version) return;
             if (filter.Catalog.HasValue && cat == null || filter.Theme.HasValue && theme == null || filter.Employee.HasValue && employee == null)
@@ -279,7 +316,7 @@ else
             _warning = warning;
             _eligible = warning == null;
             // Не подменяем область фильтра кодом исполнителя.
-            var rows = await filter.ReadAsync(Persons,CurrentUser!,token);
+            var rows = _single ? Array.Empty<ThemeAssignment>() : await filter.ReadAsync(Persons,CurrentUser!,token);
             var allowed = await ThemeGrants.AllowedAsync(Persons,CurrentUser!,token);
             if (version != _version) return;
             _allowed = allowed;
@@ -291,8 +328,11 @@ else
                 : theme != null ? $"Права на тему «{theme.Name}»" : "Права на типы лиц";
             if (cat != null) title += $" · {cat.Name}";
             if (employee != null && theme != null) title += $" · {theme.Name}";
-            Title = title;
+            if (!_single) Title = title;
             _rows = rows;
+            _page = Math.Min(_page,Math.Max(1,(_rows.Length + _grid.PageSize - 1) / _grid.PageSize));
+            if (_single) await PrepareIssueAsync(version,token);
+            if (version != _version) return;
             _loaded = true;
         }
         catch (FormatException error) { if (version == _version) _error = error.Message; }

@@ -9,12 +9,15 @@ namespace Kesco.App.Web.Themes.Services;
 public sealed record ListEntry(bool Types, SearchMode Mode, string? RequestId, int? Catalog,
     int Client, int[] Preselected)
 {
+    /// <summary>Явный формат результата выбора.</summary>
+    public string? ReturnFormat { get; init; }
+
     /// <summary>Отделяет ограничения окна от предвыбора и отклоняет неоднозначный адрес.</summary>
     public static ListEntry Parse(Uri address, IEnumerable<string>? origins = null)
     {
         var types = Path.GetFileNameWithoutExtension(address.AbsolutePath).Equals("ListTypes", StringComparison.OrdinalIgnoreCase);
         var query = ClayPageQuery.Parse(address,
-            "return", "ids", "requestId", "returnOrigin", "returnAck", "catid", "clid", "search",
+            "return", "returnFormat", "ids", "requestId", "returnOrigin", "returnAck", "catid", "clid", "search",
             "_catid", "callbackUrl", "callbackKey", "control", "mvc");
         if (query.ContainsKey("_catid"))
             throw new FormatException("Неподдерживаемое ограничение каталога.");
@@ -31,7 +34,8 @@ public sealed record ListEntry(bool Types, SearchMode Mode, string? RequestId, i
         int? catalog = Read("catid") is string cat ? Number(cat, 1) : null;
         var ids = types && mode == SearchMode.Multiple && Read("ids") is { Length: > 0 } raw
             ? raw.Split(',').Select(x => Number(x.Trim(), 1)).Distinct().ToArray() : [];
-        return new(types, mode, request, catalog, Read("clid") is string client ? Number(client, 0) : 0, ids);
+        return new(types, mode, request, catalog, Read("clid") is string client ? Number(client, 0) : 0, ids)
+        { ReturnFormat = SearchEntry.ParseFormat(Read("returnFormat"), request) };
     }
 
     /// <summary>Явное ограничение имеет приоритет. Восстановление возможно только среди доступных каталогов.</summary>
