@@ -1,0 +1,15 @@
+@using Clayzor.Lib.Entities.Inventory
+<MudDialog>
+    <DialogContent>
+        <Filter Caller="Actor" InitialCatalog="Catalog" InitialTheme="Theme" />
+    </DialogContent>
+</MudDialog>
+
+@code {
+    /// <summary>Подтверждённый сотрудник родительской страницы.</summary>
+    [Parameter, EditorRequired] public Employee Actor { get; set; } = null!;
+    /// <summary>Начальный каталог.</summary>
+    [Parameter] public int? Catalog { get; set; }
+    /// <summary>Начальная тема.</summary>
+    [Parameter] public int? Theme { get; set; }
+}

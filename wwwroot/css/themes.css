@@ -3,3 +3,35 @@
         --clay-tree-pane-width: min(clamp(460px, 34%, 540px), calc(100% - var(--clay-tree-separator-width) - 240px));
     }
 }
+
+.theme-list-choice {
+    color: var(--mud-palette-primary);
+    text-align: left;
+    width: 100%;
+    font: inherit;
+    cursor: pointer;
+}
+.theme-list-choice:hover { text-decoration: underline; }
+
+.theme-list-catalog {
+    max-width: 32rem;
+    --clay-field-label-width: max-content;
+}
+
+@media (max-width: 600px) {
+    .theme-list-catalog .clay-field--left {
+        grid-template-columns: max-content minmax(0, 1fr);
+        align-items: center;
+    }
+}
+
+.theme-assignment-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 8px;
+}
+
+.theme-grant-choice {
+    min-width: 0;
+    flex: 1;
+}

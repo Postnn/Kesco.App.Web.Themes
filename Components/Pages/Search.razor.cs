@@ -16,6 +16,16 @@ public partial class Search
     private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private bool _sending, _collapsing;
+    private PersonThemeTree? _initializedTree;
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_busy || _view == null || _tree == null || _initializedTree == _tree) return;
+        _initializedTree = _tree;
+        if (_entry.RequestId != null && !string.IsNullOrWhiteSpace(_entry.Search))
+            await _view.QuickSearchAsync(_entry.Search);
+    }
     private string? _lastExpansion;
 
     private async Task CollapsedAsync(ClayTreeNode node)
@@ -63,6 +73,12 @@ public partial class Search
                 !fresh.Any(x => x.Id == key && x.Name == old.Name && x.CanReturn == 1)))
                 throw new FormatException("Выбранные темы изменились или недоступны. Обновите дерево.");
             object payload = id.HasValue ? id.Value : ids;
+            if (!id.HasValue && (entry.ReturnFormat == "items" || entry.ReturnFormat == null && entry.ReturnOrigin != null &&
+                Config.GetSection("Themes:LabelReturnOrigins").GetChildren().Any(x => x.Value == entry.ReturnOrigin)))
+            {
+                var captions = fresh.ToDictionary(row => row.Id, row => row.Name);
+                payload = ids.Select(key => new { value = key, label = captions[key] }).ToArray();
+            }
             sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, entry.RequestId, payload);
             if (!sent && !token.IsCancellationRequested)
                 Snackbar.Add("Окно не подтвердило выбор. Проверьте получателя и повторите отправку.", Severity.Warning);

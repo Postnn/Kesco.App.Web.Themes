@@ -7,6 +7,9 @@ using Clayzor.Lib.Web.Controls.Services;
 using Clayzor.Lib.Web.Controls.Themes;
 using Clayzor.Lib.Web.Settings;
 using Kesco.App.Web.Themes.Components;
+using Kesco.App.Web.Themes.Services;
+using SoapCore;
+using System.ServiceModel.Channels;
 using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Components.Authorization;
 using MudBlazor.Extensions;
@@ -36,10 +39,13 @@ builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabas
 builder.Services.AddKeyedScoped<DbManager>("DS_person", (scope, _) => scope.GetRequiredService<DbManager>());
 builder.Services.AddScoped<Clayzor.Lib.Entities.PersonTypes.PersonTypeLookup>();
 builder.Services.AddTransient(sp => new Clayzor.Lib.Web.DBSelect.PersonTypes.ThemeEmployeeSource(
-    sp.GetRequiredKeyedService<DbManager>("DS_user")));
+    sp.GetRequiredKeyedService<DbManager>("DS_user"), acceptUsersSelection: true));
+builder.Services.AddSoapCore();
+builder.Services.AddScoped<IThemeSoapService, ThemeSoapService>();
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
+builder.Services.AddScoped<ClaySelectAdvancedSearchService>();
 builder.Services.AddSingleton<ClayDialogRegistry>();
 builder.Services.AddClayTree(builder.Configuration);
 builder.Services.AddScoped<Clayzor.Lib.Web.Controls.Components.Tree.State.ClayTreeMemoryStateStore>();
@@ -88,5 +94,19 @@ app.UseAuthorization();
 if (draftSettings.Enabled)
     DraftKeyEndpoint.Map(app);
 app.MapClayDialogResult();
+((IEndpointRouteBuilder)app).UseSoapEndpoint<IThemeSoapService>(options =>
+{
+    options.Path = "/srv.asmx";
+    options.UseLegacyWsdlNaming = true;
+    options.SoapSerializer = SoapSerializer.XmlSerializer;
+    options.EncoderOptions =
+    [
+        new SoapEncoderOptions { BindingName = "srvSoap", PortName = "srvSoap", MessageVersion = MessageVersion.Soap11 },
+        new SoapEncoderOptions { BindingName = "srvSoap12", PortName = "srvSoap12", MessageVersion = MessageVersion.CreateVersion(System.ServiceModel.EnvelopeVersion.Soap12, AddressingVersion.None) }
+    ];
+    options.HttpPostEnabled = false;
+    options.HttpsPostEnabled = false;
+});
+
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();

@@ -1,3 +1,4 @@
+using Clayzor.Lib.Web.Controls.Services;
 using System.Globalization;
 using Microsoft.AspNetCore.WebUtilities;
 
@@ -32,6 +33,11 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
     public string? FallbackTree { get; init; }
     /// <summary>Идентификатор вызова ClaySelect.</summary>
     public string? RequestId { get; init; }
+    /// <summary>Проверенный источник окна, для выбора формата результата.</summary>
+    public string? ReturnOrigin { get; init; }
+
+    /// <summary>Явный формат множественного выбора, если его задал вызывающий клиент.</summary>
+    public string? ReturnFormat { get; init; }
 
     /// <summary>Ссылка на шаблон обращения. Значения из адреса кодируются один раз.</summary>
     public string? RequestUrl(string? configured)
@@ -53,15 +59,14 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
     /// <summary>Разбирает только контракт поиска, не исполняя команды из URL.</summary>
     public static SearchEntry Parse(Uri address, IEnumerable<string>? trustedOrigins = null)
     {
-        var query = QueryHelpers.ParseQuery(address.Query);
-        if (query.Any(x => x.Value.Count != 1))
-            throw new FormatException("Параметр поиска передан несколько раз.");
-        foreach (var key in query.Keys)
-            if (key.ToLowerInvariant() is not ("catid" or "editcat" or "uid" or "themesrchmode" or
-                "return" or "selectedid" or "themetreetemplate" or "_themetreetemplate" or
-                "pid" or "ptext" or "requestid" or "returnorigin" or "returnack" or "add" or "clid" or "search"))
-                throw new FormatException("Неподдерживаемый параметр поиска.");
-
+        var query = ClayPageQuery.Parse(address,
+            "catid", "editCat", "uid", "themesrchmode", "return", "selectedid", "ThemeTreeTemplate",
+            "_ThemeTreeTemplate", "pID", "pText", "requestId", "returnOrigin", "returnAck", "returnFormat", "add", "clid", "search",
+            "_catid", "callbackUrl", "callbackKey", "control", "mvc");
+        if (query.ContainsKey("_catid"))
+            throw new FormatException("Неподдерживаемое ограничение каталога.");
+        if (new[] { "callbackUrl", "callbackKey", "control", "mvc" }.Any(query.ContainsKey))
+            throw new FormatException("Неподдерживаемый способ возврата.");
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
         static int Code(string value, int minimum = 1) =>
             int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id >= minimum
@@ -92,25 +97,33 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
                 throw new FormatException("Не указан каталог или получатель прав.");
             mode = SearchMode.Assignments;
         }
-        var request = Read("requestId");
-        var origin = Read("returnOrigin");
-        if (request != null || origin != null || Read("returnAck") != null)
-        {
-            if (mode is not (SearchMode.Single or SearchMode.Multiple) || Flag("add") ||
-                request?.Length != 32 || !Guid.TryParseExact(request, "N", out _) ||
-                Read("returnAck") is not (null or "1") || origin == null ||
-                (origin != address.GetLeftPart(UriPartial.Authority) && trustedOrigins?.Contains(origin) != true) ||
-                !Uri.TryCreate(origin, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https") ||
-                target.GetLeftPart(UriPartial.Authority) != origin || target.UserInfo.Length != 0)
-                throw new FormatException("Не подтверждён адрес вызывающего окна.");
-        }
+        var request = ValidateTransport(address, trustedOrigins, mode, Flag("add"), Read);
+        var format = Read("returnFormat");
+        if (format != null && (mode != SearchMode.Multiple || request == null || format is not ("items" or "ids")))
+            throw new FormatException("Недопустимый формат возврата тем.");
         var selected = Read("selectedid") is { Length: > 0 } ids
             ? ids.Split(',').Select(x => Code(x.Trim(), assignments ? 0 : 1)).Distinct().ToArray() : [];
         return new(mode, catalog, recipient, Read("clid") is string client ? Code(client, 0) : null,
             selected, Read("search") ?? "", Flag("add"))
         {
             RequestText = Read("pText"), RequestCode = Read("pID"),
-            FixedTree = Read("ThemeTreeTemplate"), FallbackTree = Read("_ThemeTreeTemplate"), RequestId = request
+            FixedTree = Read("ThemeTreeTemplate"), FallbackTree = Read("_ThemeTreeTemplate"), RequestId = request, ReturnOrigin = Read("returnOrigin"), ReturnFormat = format
         };
+    }
+
+    internal static string? ValidateTransport(Uri address, IEnumerable<string>? trustedOrigins, SearchMode mode,
+        bool add, Func<string, string?> Read)
+    {
+        var request = Read("requestId");
+        var origin = Read("returnOrigin");
+        if (request != null || origin != null || Read("returnAck") != null)
+        {
+            if (mode is not (SearchMode.Single or SearchMode.Multiple) || add ||
+                request?.Length != 32 || !Guid.TryParseExact(request, "N", out _) ||
+                Read("returnAck") is not (null or "1") ||
+                !ClayReturnOrigins.Allows(address, origin, trustedOrigins))
+                throw new FormatException("Не подтверждён адрес вызывающего окна.");
+        }
+        return request;
     }
 }

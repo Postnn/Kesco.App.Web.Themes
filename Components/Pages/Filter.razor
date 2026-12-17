@@ -1,0 +1,305 @@
+@page "/filter"
+@page "/filter.aspx"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Web.DBSelect.PersonTypes
+@using Microsoft.Data.SqlClient
+@using Microsoft.AspNetCore.WebUtilities
+@inject NavigationManager Navigation
+@inject IConfiguration Config
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject Clayzor.Lib.Web.Controls.Services.ClaySelectAdvancedSearchService AdvancedSearch
+@inject AuthenticationStateProvider Auth
+@inject PersonTypeLookup Lookup
+@inject DbManager Persons
+@implements IDisposable
+
+@if (Caller == null)
+{
+    <ClaySearchPage Title="@Title" Commands="RefreshButton" ChildContent="Results" />
+}
+else
+{
+    <div class="d-flex align-center gap-2 mb-2">
+        <MudText Typo="Typo.h6">@Title</MudText>
+        @RefreshButton
+    </div>
+    <ClayEditorFocusScope Label="@Title" Ready="_ready" AdvanceOnEnter="true">
+        @Results
+    </ClayEditorFocusScope>
+}
+
+@code {
+    private RenderFragment RefreshButton => @<div class="d-flex align-center gap-2">
+        @if (Criteria.Action != AssignmentAction.None)
+        {
+            <ClayToolbarButton Options="_add" Disabled="@(!CanAdd)" OnClick="AddAsync" />
+        }
+        <ClayButton Text="Обновить" Icon="@Icons.Material.Filled.Refresh"
+        Disabled="@(_busy || !_ready || _changing)" OnClick="RefreshAsync" />
+    </div>;
+
+    private RenderFragment Results => @<div>
+        @if (_ready)
+        {
+            <div class="theme-assignment-fields mb-2">
+                <ClaySelect TItem="Employee" TValue="int?" DataSource="_employees" Options="_empOptions" AdvancedSearch="OpenEmployeeSearchAsync"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_employee" ValueChanged="EmployeeChanged" />
+                <ClaySelect TItem="PersonTypeOption" TValue="int?" DataSource="_catalogs" Options="_catOptions"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_catalog" ValueChanged="CatalogChanged" />
+                <ClaySelect @key="_catalog" TItem="PersonTypeOption" TValue="int?" DataSource="_themes" Options="_themeOptions" AdvancedSearch="OpenThemeSearchAsync"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_theme" ValueChanged="ThemeChanged" />
+            </div>
+        }
+        @if (_warning != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warning = null)">@_warning</MudAlert>
+        }
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+        }
+        @if (_busy)
+        {
+            <MudProgressLinear Indeterminate="true" aria-label="Загрузка назначений" />
+        }
+        @if (_loaded)
+        {
+            <ClayGrid TEntity="ThemeAssignment" Items="@PageRows" Options="_grid" PageNumber="_page" TotalCount="_rows.Length" OnQueryChanged="PageChanged">
+                <ColumnDefs>
+                    <ClayColumnDef ColumnId="0" SqlName="Id" DisplayName="" />
+                    <ClayColumnDef ColumnId="1" SqlName="EmployeeName" DisplayName="Сотрудник" />
+                    <ClayColumnDef ColumnId="2" SqlName="Responsible" DisplayName="Ответственный" />
+                    <ClayColumnDef ColumnId="3" SqlName="Catalog" DisplayName="Каталог" />
+                    <ClayColumnDef ColumnId="4" SqlName="Theme" DisplayName="Тема" />
+                    <ClayColumnDef ColumnId="5" SqlName="Author" DisplayName="Изменил" />
+                    <ClayColumnDef ColumnId="6" SqlName="Edited" DisplayName="Изменено" />
+                </ColumnDefs>
+                <Columns>
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="0">
+                        <CellTemplate>
+                            @if (CanEdit(context.Item))
+                            {
+                                <ClayButton Text="Удалить право" Icon="@Icons.Material.Filled.Delete"
+                                    Disabled="_changing" OnClick="@(() => ChangeRightAsync(context.Item,null))" />
+                            }
+                        </CellTemplate>
+                    </ClayColumn>
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="1" TextSelector="@(x => x.EmployeeName)" />
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="2">
+                        <CellTemplate><ClayCheckbox ReadOnly="@(!CanEdit(context.Item))" Disabled="_changing"
+                            State="@context.Item.Responsible" StateChanged="@(x => ChangeRightAsync(context.Item,x == true))" Label="" /></CellTemplate>
+                    </ClayColumn>
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="3">
+                        <CellTemplate>@Caption(context.Item.Catalog,context.Item.CatalogName,context.Item.CatalogId,"URI_catalog_form")</CellTemplate>
+                    </ClayColumn>
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="4">
+                        <CellTemplate>@Caption(context.Item.Theme,context.Item.ThemeName,context.Item.ThemeId,"URI_theme_form")</CellTemplate>
+                    </ClayColumn>
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="5" TextSelector="@(x => x.Author)" />
+                    <ClayColumn TEntity="ThemeAssignment" ColumnId="6">
+                        <CellTemplate>@if (context.Item.Edited is DateTime stamp) { <ClayLocalTime Value="stamp" /> }</CellTemplate>
+                    </ClayColumn>
+                </Columns>
+            </ClayGrid>
+        }
+    </div>;
+
+    [Inject(Key="DS_user")] private DbManager Users { get; set; } = null!;
+    [SupplyParameterFromQuery(Name="cat")] private string? Cat { get; set; }
+    [SupplyParameterFromQuery(Name="th")] private string? Th { get; set; }
+    /// <summary>Контекст вызывающей формы дерева для встроенного диалога.</summary>
+    [Parameter] public Employee? Caller { get; set; }
+    /// <summary>Код каталога вызывающей формы.</summary>
+    [Parameter] public int? InitialCatalog { get; set; }
+    /// <summary>Код темы вызывающей формы.</summary>
+    [Parameter] public int? InitialTheme { get; set; }
+    private Employee? CurrentUser { get; set; }
+    private ThemeEmployeeSource _employees = null!;
+    private PersonTypeSelectDataSource _catalogs = null!, _themes = null!;
+    private readonly ClaySelectOptions _empOptions = new() { Label="Сотрудник", AutoSelectSingle=true, AlwaysShowAdvancedSearch=true };
+    private readonly ClaySelectOptions _catOptions = new() { Label="Каталог", AutoSelectSingle=true };
+    private readonly ClaySelectOptions _themeOptions = new() { Label="Тема", AutoSelectSingle=true, AlwaysShowAdvancedSearch=true };
+    private readonly ClayGridOptions _grid = new() { Id="theme-assignments", PageSize=20, AutoHeight=true, ShowToolbar=false,
+        ShowAddButton=false, EmptyText="Нет назначений" };
+    private int? _employee, _catalog, _theme;
+    private int _page=1, _version;
+    private bool _ready, _loaded, _busy=true;
+    private string? _error;
+    private string Title { get; set; } = "Права на типы лиц";
+    private ThemeAssignment[] _rows = [];
+    private List<SortColumn> _sort = [];
+    private readonly CancellationTokenSource _life = new();
+
+    private RenderFragment Caption(string text,string? visible,int? id,string key) => @<span title="@text">
+        @if (visible != null && id > 0 && Uri.TryCreate(Config[key],UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https")
+        {
+            <a href="@QueryHelpers.AddQueryString(uri.AbsoluteUri,"id",id.Value.ToString())" target="_blank" rel="noopener">@text</a>
+        }
+        else { @text }
+    </span>;
+
+    private IEnumerable<ThemeAssignment> PageRows
+    {
+        get
+        {
+            IOrderedEnumerable<ThemeAssignment>? sorted = null;
+            foreach (var sort in _sort)
+            {
+                object? Key(ThemeAssignment row) => sort.Column switch
+                {
+                    "Responsible" => row.Responsible, "Catalog" => row.Catalog, "Theme" => row.Theme,
+                    "Author" => row.Author, "Edited" => row.Edited, _ => row.EmployeeName
+                };
+                sorted = sorted == null ? sort.Desc ? _rows.OrderByDescending(Key) : _rows.OrderBy(Key)
+                    : sort.Desc ? sorted.ThenByDescending(Key) : sorted.ThenBy(Key);
+            }
+            return (sorted ?? _rows.OrderBy(x => x.EmployeeName)).ThenBy(x=>x.Id)
+                .Skip((_page-1)*_grid.PageSize).Take(_grid.PageSize);
+        }
+    }
+
+    private void PageChanged(ClayDataQuery query)
+    {
+        if (query.PageSize <= 0) return;
+        _grid.PageSize = query.PageSize;
+        _page = Math.Clamp(query.PageNumber,1,Math.Max(1,(_rows.Length+query.PageSize-1)/query.PageSize));
+        _sort = [..query.SortColumns];
+    }
+
+    private static int? Parse(string? raw) => raw == null ? null :
+        int.TryParse(raw,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var id)
+            ? id : throw new FormatException("Неверный код фильтра.");
+
+    /// <inheritdoc />
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || Caller != null && _ready) return;
+        Title = "Права на типы лиц";
+        var version = ++_version;
+        _ready = _loaded = false;
+        _error = null;
+        _employee = null;
+        _busy = true;
+        try
+        {
+            if (Caller == null)
+            {
+                var query = Clayzor.Lib.Web.Controls.Services.ClayPageQuery.Parse(new Uri(Navigation.Uri), "cat", "th", "clid", "_catid");
+                if (query.ContainsKey("_catid")) throw new FormatException("Неподдерживаемое ограничение каталога.");
+            }
+            _catalog = Caller == null ? Parse(Cat) : InitialCatalog;
+            _theme = Caller == null ? Parse(Th) : InitialTheme;
+            CurrentUser ??= Caller;
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (string.IsNullOrWhiteSpace(login)) throw new FormatException("Не определён пользователь.");
+            CurrentUser ??= await Employee.GetCurrentWithRolesAsync(Users,login,_life.Token);
+            if (version != _version) return;
+            if (CurrentUser is not { Id: > 0 }) throw new FormatException("Не определён сотрудник.");
+            _employees = new(Users, acceptUsersSelection: true);
+            _catalogs = new(Lookup,PersonLookupKind.Catalog,true);
+            _themes = new(Lookup,PersonLookupKind.Theme,true);
+            await _themes.SetCatalogAsync(_catalog is int id ? new CatalogKey(id) : null,null);
+            _ready = true;
+            await RefreshAsync();
+        }
+        catch (FormatException error) { if (version == _version) _error = error.Message; }
+        catch (SqlException) { /* Контекст уже в ClayErrorBar. */ }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        finally { if (version == _version) _busy = false; }
+    }
+
+    private async Task<ClaySelectExternalResult<PersonTypeOption, int?>?> OpenThemeSearchAsync(ClaySelectAdvancedSearchContext context)
+    {
+        var query = new Dictionary<string, string?> { ["search"] = context.SearchText };
+        var client = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query).GetValueOrDefault("clid").ToString();
+        if (int.TryParse(client, out var clid) && clid >= 0) query["clid"] = clid.ToString();
+        if (_catalog is > 0) query["catid"] = _catalog.Value.ToString();
+        var url = QueryHelpers.AddQueryString(Navigation.ToAbsoluteUri("Search.aspx").AbsoluteUri, query);
+        await AdvancedSearch.OpenAcknowledgedAsync<PersonTypeOption, int?>(url, context.ApplyAsync, _life.Token);
+        return null;
+    }
+
+    private async Task<ClaySelectExternalResult<Employee, int?>?> OpenEmployeeSearchAsync(ClaySelectAdvancedSearchContext context)
+    {
+        if (!Uri.TryCreate(Config["URI_user_search"], UriKind.Absolute, out var address) ||
+            address.Scheme is not ("http" or "https"))
+        {
+            _error = "Не задан адрес поиска сотрудников URI_user_search.";
+            return null;
+        }
+        var url = ThemeEmployeeSource.SearchUrl(address, context.SearchText);
+        await AdvancedSearch.OpenAcknowledgedAsync<Employee, int?>(url, context.ApplyAsync, _life.Token);
+        return null;
+    }
+
+    private Task EmployeeChanged(int? id) { if (_employee == id) return Task.CompletedTask; _employee=id; return RefreshAsync(); }
+    private Task ThemeChanged(int? id) { if (_theme == id) return Task.CompletedTask; _theme=id; return RefreshAsync(); }
+    private async Task CatalogChanged(int? id)
+    {
+        // При потере фокуса ClaySelect может повторно подтвердить тот же каталог.
+        if (_catalog == id) return;
+        _catalog = id;
+        await _themes.SetCatalogAsync(id is int value ? new CatalogKey(value) : null,null);
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var version = ++_version;
+        _error = null;
+        _rows = [];
+        _page = 1;
+        _loaded = false;
+        Title = "Права на типы лиц";
+        _warning = null;
+        _eligible = false;
+        var filter = new AssignmentFilter(_employee,_catalog,_theme);
+        _busy = !filter.Empty;
+        if (filter.Empty) return;
+        try
+        {
+            var token = _life.Token;
+            var cat = await _catalogs.GetByIdAsync(filter.Catalog,token);
+            var theme = await _themes.GetByIdAsync(filter.Theme,token);
+            var employee = await _employees.GetByIdAsync(filter.Employee,token);
+            if (version != _version) return;
+            if (filter.Catalog.HasValue && cat == null || filter.Theme.HasValue && theme == null || filter.Employee.HasValue && employee == null)
+                throw new FormatException("Проверьте доступность сотрудника и соответствие темы каталогу.");
+            var warning = employee == null ? null : await ThemeEmployees.AssignmentWarningAsync(Users,employee,token);
+            if (version != _version) return;
+            _warning = warning;
+            _eligible = warning == null;
+            // Не подменяем область фильтра кодом исполнителя.
+            var rows = await filter.ReadAsync(Persons,CurrentUser!,token);
+            var allowed = await ThemeGrants.AllowedAsync(Persons,CurrentUser!,token);
+            if (version != _version) return;
+            _allowed = allowed;
+            _recipient = employee;
+            _catalogName = cat?.Name;
+            _themeName = theme?.Name;
+            if (version != _version) return;
+            var title = employee != null ? $"Права сотрудника «{employee.Name}»"
+                : theme != null ? $"Права на тему «{theme.Name}»" : "Права на типы лиц";
+            if (cat != null) title += $" · {cat.Name}";
+            if (employee != null && theme != null) title += $" · {theme.Name}";
+            Title = title;
+            _rows = rows;
+            _loaded = true;
+        }
+        catch (FormatException error) { if (version == _version) _error = error.Message; }
+        catch (SqlException) { /* Контекст уже в ClayErrorBar. */ }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        finally { if (version == _version) _busy = false; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _version++;
+        _life.Cancel();
+        _life.Dispose();
+    }
+}

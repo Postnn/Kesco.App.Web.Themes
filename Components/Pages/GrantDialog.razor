@@ -1,0 +1,252 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Entities.Tree
+@using Clayzor.Lib.Web.DBSelect.PersonTypes
+@using Kesco.App.Web.Themes.Services
+@using Microsoft.Data.SqlClient
+@inject DbManager Persons
+@inject PersonTypeLookup Lookup
+@inject ThemeEmployeeSource Employees
+@inject IDialogService Dialogs
+@inject IConfiguration Config
+@inject Clayzor.Lib.Web.Controls.Services.ClaySelectAdvancedSearchService Advanced
+@implements IDisposable
+
+<MudDialog>
+    <DialogContent>
+        <MudText Class="mb-2" Typo="Typo.subtitle2">@Caption</MudText>
+        <ClayEditorFocusScope Label="Получатель прав" Ready="@(!_loading)" AdvanceOnEnter="true">
+            <ClaySelect @key="_fieldVersion" TItem="Employee" TValue="int?" DataSource="Employees" Options="_options"
+                        ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)"
+                        Value="_target" ValueChanged="LoadAsync" AdvancedSearch="ChooseAsync" />
+        </ClayEditorFocusScope>
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error=null)">@_error</MudAlert>
+        }
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" aria-label="Загрузка назначений" />
+        }
+        @if (_snapshot != null)
+        {
+            <div class="mt-3">
+                <ClayCheckbox State="@_selected.Contains(0)" StateChanged="@(_ => Toggle(0))"
+                              Disabled="@(_saving || !_snapshot.CanEdit(Key(0)))" Label="@(ByTheme ? "Все каталоги" : "Все темы")" />
+                @if (ByTheme)
+                {
+                    @foreach (var pair in _names.Where(x=>x.Key>0))
+                    {
+                        <ClayCheckbox @key="pair.Key" State="@_selected.Contains(pair.Key)" StateChanged="@(_ => Toggle(pair.Key))"
+                                      Disabled="@(_saving || _selected.Contains(0) || !_snapshot.CanEdit(Key(pair.Key)))" Label="@pair.Value" />
+                    }
+                }
+                else if (_tree != null)
+                {
+                    <ClayTreeView @key="_tree" Options="_treeOptions" DataSource="_tree">
+                        <NodeTemplate Context="node">
+                            @if (node.RawId is int id)
+                            {
+                                <ClayCheckbox Class="theme-grant-choice" State="@_selected.Contains(id)" StateChanged="@(_ => Toggle(id))"
+                                    Disabled="@(_saving || !_snapshot.CanEdit(Key(id)))" Label="@node.Text" />
+                            }
+                        </NodeTemplate>
+                    </ClayTreeView>
+                }
+            </div>
+            @if (_selected.Contains(0))
+            {
+                <MudText Typo="Typo.caption">Широкое право распространяется и на будущие связи.</MudText>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_cancel" Disabled="_saving" OnClick="Cancel" />
+        <ClayToolbarButton Options="_ok" Disabled="@(_saving || _loading || _snapshot == null || !Modified)" OnClick="SaveAsync" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Inject(Key="DS_user")] private DbManager Users { get; set; } = null!;
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Сотрудник из серверного контекста фильтра.</summary>
+    [Parameter, EditorRequired] public Employee Actor { get; set; } = null!;
+    /// <summary>Выбор каталогов для темы или тем каталога.</summary>
+    [Parameter] public bool ByTheme { get; set; }
+    /// <summary>Неизменяемый ключ оси.</summary>
+    [Parameter] public int FixedId { get; set; }
+    /// <summary>Название выбранной темы или каталога.</summary>
+    [Parameter] public string? Caption { get; set; }
+    /// <summary>Получатель из фильтра, если выбран.</summary>
+    [Parameter] public Employee? Recipient { get; set; }
+
+    private readonly ClaySelectOptions _options = new() { Label="Сотрудник", AlwaysShowAdvancedSearch=true, AutoSelectSingle=true };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text="Отмена", Icon=Icons.Material.Filled.Close };
+    private readonly ClayToolbarButtonOptions _ok = new() { Text="ОК", Icon=Icons.Material.Filled.Check };
+    private readonly ClayTreeOptions _treeOptions = new()
+    {
+        TreeId="grant-themes", SelectSql=SQLQueries.SELECT_PersonThemeTree, AccessibleLabel="Темы каталога",
+        Schema=new() { IdColumn="Id", TextColumn="Name" }, HierarchyMode=ClayTreeHierarchyMode.ParentKey,
+        PersistExpandedState=false, ShowFilterToolbar=false, ShowLines=true
+    };
+    private readonly CancellationTokenSource _life = new();
+    private ThemeGrants? _snapshot;
+    private PersonThemeTree? _tree;
+    private PersonTheme[] _rows = [];
+    private Dictionary<int,string> _names = [];
+    private HashSet<int> _original = [], _selected = [];
+    private int? _target;
+    private string? _error, _name;
+    private int _version, _fieldVersion;
+    private bool _loading, _saving;
+    private bool Modified => !_original.SetEquals(_selected);
+    private GrantScope Key(int id) => ByTheme ? new(id,FixedId) : new(FixedId,id);
+
+    /// <inheritdoc />
+    protected override Task OnInitializedAsync() => LoadAsync(Recipient?.EmploymentStatus == 0 ? Recipient.Id : null);
+
+    private async Task<ClaySelectExternalResult<Employee,int?>?> ChooseAsync(ClaySelectAdvancedSearchContext context)
+    {
+        if (Uri.TryCreate(Config["URI_user_search"],UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https")
+            await Advanced.OpenAcknowledgedAsync<Employee,int?>(ThemeEmployeeSource.SearchUrl(uri,context.SearchText),
+                context.ApplyAsync,_life.Token);
+        else _error="Не задан адрес поиска сотрудников.";
+        return null;
+    }
+
+    private async Task LoadAsync(int? target)
+    {
+        if (_saving || _target == target) return;
+        if (Modified)
+        {
+            var revision = ++_version;
+            var prompt = await Dialogs.ShowExAsync<ConfirmDialog>("Смена сотрудника",
+                new DialogParameters { [nameof(ConfirmDialog.Message)]="Отменить несохранённые изменения прав?" },
+                new DialogOptionsEx { DragMode=MudDialogDragMode.Simple });
+            if (await prompt.Result is not { Canceled:false } || revision != _version)
+            {
+                _fieldVersion++;
+                return;
+            }
+        }
+        var version=++_version;
+        _error=null;
+        _snapshot=null;
+        _tree=null;
+        _target=target;
+        _original=[];
+        _selected=[];
+        _loading=target.HasValue;
+        if (!target.HasValue) return;
+        var token=_life.Token;
+        try
+        {
+            var person=await Employees.GetByIdAsync(target,token) ?? throw new FormatException("Сотрудник недоступен для назначения.");
+            var warning=await ThemeEmployees.AssignmentWarningAsync(Users,person,token);
+            if (version!=_version) return;
+            if (warning!=null) throw new FormatException(warning);
+            var snapshot=await ThemeGrants.LoadAsync(Persons,Actor,target.Value,token);
+            var names=new Dictionary<int,string> { [0]=ByTheme ? "Все каталоги" : "Все темы" };
+            PersonTheme[] rows=[];
+            if (ByTheme)
+            {
+                var pairs=await Lookup.ByThemesAsync([new(FixedId)],token);
+                foreach(var pair in pairs) names[pair.CatalogId]=pair.CatalogName;
+            }
+            else
+            {
+                rows=ThemeSelection.Visible(await PersonTheme.ReadAsync(Persons,FixedId,token),SearchMode.Multiple)
+                    .Where(x=>x.Id>0).ToArray();
+                foreach(var row in rows) names[row.Id]=row.Name;
+            }
+            if (version!=_version) return;
+            _name=person.Name;
+            _names=names;
+            _rows=rows;
+            if (!ByTheme) _tree=new(rows,()=>"",_=>Task.FromResult(rows));
+            _original=snapshot.Initial(ByTheme,FixedId);
+            _original.IntersectWith(names.Keys);
+            _selected=[.._original];
+            _snapshot=snapshot;
+            if (_selected.Contains(0) && _selected.Count>1)
+                _error="Одновременно выданы широкое и отдельные права. Уточните набор перед сохранением.";
+        }
+        catch (FormatException error) { if(version==_version) _error=error.Message; }
+        catch (SqlException) { }
+        catch (OperationCanceledException) when(token.IsCancellationRequested) { }
+        finally { if(version==_version) _loading=false; }
+    }
+
+    private void Toggle(int id)
+    {
+        if (_saving || _snapshot?.CanEdit(Key(id))!=true) return;
+        if (_selected.Remove(id)) return;
+        if (id==0) _selected.Clear();
+        else
+        {
+            _selected.Remove(0);
+            if (!ByTheme)
+            {
+                var item=_rows.Single(x=>x.Id==id);
+                foreach(var row in _rows)
+                    if (row.L<item.L && row.R>item.R || row.L>item.L && row.R<item.R) _selected.Remove(row.Id);
+            }
+        }
+        _selected.Add(id);
+    }
+
+    private async Task Cancel()
+    {
+        if (_saving) return;
+        if (Modified)
+        {
+            var prompt = await Dialogs.ShowExAsync<ConfirmDialog>("Отмена изменений",
+                new DialogParameters { [nameof(ConfirmDialog.Message)]="Закрыть без сохранения изменений прав?" },
+                new DialogOptionsEx { DragMode=MudDialogDragMode.Simple });
+            if (await prompt.Result is not { Canceled:false }) return;
+        }
+        Dialog.Cancel();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_snapshot==null || !Modified || _saving || !_target.HasValue) return;
+        if (_selected.Contains(0) && _selected.Count>1)
+        {
+            _error="Нельзя одновременно выбрать все и отдельные элементы.";
+            return;
+        }
+        var snapshot=_snapshot;
+        var token=_life.Token;
+        _saving=_options.Disabled=true;
+        try
+        {
+            var removed=_original.Except(_selected).ToArray();
+            var added=_selected.Except(_original).ToArray();
+            var changes=removed.ToDictionary(Key,_=>(bool?)null);
+            foreach(var id in added) changes.Add(Key(id),false);
+            var message=$"Сотрудник — {_name}. {Caption}.";
+            if (removed.Length>0) message+=" Снять права на «"+string.Join("», «",removed.Select(x=>_names[x]))+"».";
+            if (added.Length>0) message+=" Выдать права на «"+string.Join("», «",added.Select(x=>_names[x]))+"».";
+            if (_selected.Contains(0)) message+=" Включая будущие связи.";
+            var prompt=await Dialogs.ShowExAsync<ConfirmDialog>(_selected.Count==0 ? "Снять все отмеченные права?" : "Изменить права?",
+                new DialogParameters { [nameof(ConfirmDialog.Message)]=message },new DialogOptionsEx { DragMode=MudDialogDragMode.Simple });
+            if (await prompt.Result is not { Canceled:false } || token.IsCancellationRequested) return;
+            await snapshot.SaveAsync(Persons,Users,changes,token);
+            if (!token.IsCancellationRequested) Dialog.Close(DialogResult.Ok(_target.Value));
+        }
+        catch (FormatException error) { _error=error.Message; }
+        catch (SqlException) { _snapshot=null; _error="Перед повтором закройте окно и перечитайте назначения."; }
+        catch (OperationCanceledException) when(token.IsCancellationRequested) { }
+        finally { _saving=_options.Disabled=false; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _version++;
+        _life.Cancel();
+        _life.Dispose();
+    }
+}

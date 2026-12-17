@@ -1,0 +1,288 @@
+@page "/ListCatalogs"
+@page "/ListCatalogs.aspx"
+@page "/ListTypes"
+@page "/ListTypes.aspx"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Web.Controls.Components.Filter
+@using Dapper
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Web.DBSelect.PersonTypes
+@using Kesco.App.Web.Themes.Services
+@using Microsoft.Data.SqlClient
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject PersonTypeLookup Lookup
+@inject IConfiguration Config
+@inject IJSRuntime JS
+@implements IDisposable
+
+<ClaySearchPage Title="@(Types ? "Типы лиц" : "Каталоги")">
+    <Commands>
+        <div class="d-flex gap-2">
+        @if (_entry?.Mode == SearchMode.Multiple)
+        {
+            <ClayToolbarButton Options="_ok" Disabled="@(_busy || _sending || _rows.Length == 0)" OnClick="@(() => SendAsync(null))" />
+        }
+        @if (_entry?.Mode is SearchMode.Multiple or SearchMode.Single)
+        {
+            <ClayToolbarButton Options="_cancel" Disabled="_sending" OnClick="CancelAsync" />
+        }
+        </div>
+    </Commands>
+    <ChildContent>
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+        }
+        @if (_entry?.Types == true && _source != null)
+        {
+            <div class="theme-list-catalog mb-2">
+                <ClaySelect @key="_entry" TItem="PersonTypeOption" TValue="int?" DataSource="_source" Options="_options"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)"
+                    Value="_catalog" ValueChanged="ChangeAsync" />
+            </div>
+        }
+        @if (_busy)
+        {
+            <MudProgressLinear Indeterminate="true" aria-label="Загрузка списка" />
+        }
+        else if (_entry != null && (!Types || _catalog.HasValue))
+        {
+            <ClayGrid @key="_version" TEntity="PersonTypeOption" Options="_grid" Items="@PageRows"
+                      TotalCount="VisibleRows.Length" PageNumber="_page" OnQueryChanged="PageChanged" DistinctValuesLoader="ReadValuesAsync">
+                <ColumnDefs>
+                    <ClayColumnDef ColumnId="1" SqlName="Name" Filterable="true" AllowValueFilter="true" DisplayName="@(Types ? "Тип лица" : "Каталог")" />
+                </ColumnDefs>
+                <Columns>
+                    <ClayColumn TEntity="PersonTypeOption" ColumnId="1">
+                        <CellTemplate>
+                            @if (_entry.Mode == SearchMode.Single)
+                            {
+                                <button type="button" class="theme-list-choice" title="@context.Item.Name" disabled="@_sending"
+                                    @onclick="@(() => SendAsync(context.Item.Id))">@context.Item.Name</button>
+                            }
+                            else if (_entry.Mode == SearchMode.Multiple)
+                            {
+                                <ClayCheckbox @key="context.Item.Id" Label="@context.Item.Name" Disabled="_sending"
+                                    State="@_marked.Contains(context.Item.Id)" StateChanged="@(x => Mark(context.Item.Id, x == true))" />
+                            }
+                            else
+                            {
+                                <span title="@context.Item.Name">@context.Item.Name</span>
+                            }
+                        </CellTemplate>
+                    </ClayColumn>
+                </Columns>
+            </ClayGrid>
+        }
+    </ChildContent>
+</ClaySearchPage>
+
+@code {
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private readonly ClaySelectOptions _options = new() { Label = "Каталог", LabelPlacement = ClayLabelPlacement.Left, AutoSelectSingle = true };
+    private readonly ClayGridOptions _grid = new() { Id = "person-catalogs", Breakpoint = Breakpoint.None, AllowColumnReorder = false, PageSize = 10, AutoHeight = true, ShowToolbar = false, ShowAddButton = false };
+    private readonly HashSet<int> _marked = [];
+    private readonly CancellationTokenSource _life = new();
+    private PersonTypeSelectDataSource? _source;
+    private PersonTypeOption[] _rows = [];
+    private ListEntry? _entry;
+    private string? _error, _key;
+    private int? _catalog;
+    private int _page = 1, _version, _queryRevision;
+    private bool _busy = true, _sending, _desc, _preselect;
+    private bool Types => new Uri(Navigation.Uri).AbsolutePath.Split('/').Last().StartsWith("ListTypes", StringComparison.OrdinalIgnoreCase);
+    private PersonTypeOption[]? _filtered;
+    private PersonTypeOption[] VisibleRows => _filtered ?? _rows;
+    private IEnumerable<PersonTypeOption> PageRows => (_desc ? VisibleRows.Reverse() : VisibleRows.AsEnumerable())
+        .Skip((_page-1)*_grid.PageSize).Take(_grid.PageSize);
+
+    /// <inheritdoc />
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive) return;
+        var version = ++_version;
+        _busy = true;
+        _entry = null;
+        _source = null;
+        _error = null;
+        _rows = [];
+        _filtered = null;
+        _catalog = null;
+        _marked.Clear();
+        _sending = _desc = false;
+        _page = 1;
+        try
+        {
+            var entry = ListEntry.Parse(new Uri(Navigation.Uri), Clayzor.Lib.Web.Controls.Services.ClayReturnOrigins.For(Config, "Themes"));
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (string.IsNullOrWhiteSpace(login)) throw new FormatException("Не удалось подтвердить пользователя.");
+            var actor = await Employee.GetCurrentWithRolesAsync(Users, login, _life.Token);
+            if (version != _version) return;
+            if (actor is not { Id: > 0 }) throw new FormatException("Не удалось определить сотрудника.");
+            var catalogs = await CatalogsAsync();
+            if (version != _version) return;
+            _grid.Id = entry.Types ? "person-types" : "person-catalogs";
+            _grid.EmptyText = entry.Types ? "В каталоге нет доступных типов лиц" : "Нет доступных каталогов";
+            if (!entry.Types) { _entry = entry; _rows = catalogs; return; }
+            _key = $"person-types:{Navigation.BaseUri}:{actor.Id}:{entry.Client}";
+            int? saved = null;
+            if (catalogs.Length > 1 && !entry.Catalog.HasValue)
+            {
+                try { if (int.TryParse(await JS.InvokeAsync<string?>("sessionStorage.getItem", _key), out var id)) saved = id; }
+                catch (JSException) { /* Без хранилища доступен ручной выбор. */ }
+            }
+            if (version != _version) return;
+            var initial = entry.InitialCatalog(catalogs, saved);
+            _entry = entry;
+            _source = new(Lookup, PersonLookupKind.Catalog);
+            _options.Disabled = entry.Catalog.HasValue;
+            _preselect = true;
+            if (initial.HasValue) await LoadTypesAsync(initial.Value, version);
+        }
+        catch (FormatException e) { if (version == _version) _error = e.Message; }
+        catch (SqlException) { /* ClayErrorBar */ }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        finally { if (version == _version) _busy = false; }
+    }
+
+    private Task<PersonTypeOption[]> CatalogsAsync() =>
+        Lookup.FindAsync(PersonLookupKind.Catalog, null, false, "", null, int.MaxValue, _life.Token);
+
+    private async Task<PersonTypeOption[]> TypesAsync(int id) =>
+        ListEntry.Options(await Lookup.InCatalogAsync(new(id), _life.Token), id);
+
+    private async Task LoadTypesAsync(int id, int version)
+    {
+        _catalog = id;
+        var rows = await TypesAsync(id);
+        if (version != _version) return;
+        _rows = rows;
+        if (_preselect) _marked.UnionWith(_entry!.Preselected.Intersect(rows.Select(x => x.Id)));
+        _preselect = false;
+    }
+
+    private async Task ChangeAsync(int? id)
+    {
+        if (_entry == null || _entry.Catalog.HasValue || _sending || id == _catalog) return;
+        var version = ++_version;
+        _rows = [];
+        _filtered = null;
+        _marked.Clear();
+        _page = 1;
+        _desc = false;
+        _catalog = null;
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (id.HasValue) await LoadTypesAsync(id.Value, version);
+            if (version != _version) return;
+            if (id.HasValue) await JS.InvokeVoidAsync("sessionStorage.setItem", _key, id.Value.ToString());
+            else await JS.InvokeVoidAsync("sessionStorage.removeItem", _key);
+        }
+        catch (JSException) { /* Хранилище окна недоступно. */ }
+        catch (SqlException) { /* ClayErrorBar */ }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        finally { if (version == _version) _busy = false; }
+    }
+
+    private async Task<DistinctValuesResult> ReadValuesAsync(string column, ClayDataQuery query, int limit)
+    {
+        if (column != "Name" || _entry == null || Types && !_catalog.HasValue) return new();
+        var version = _version;
+        var rows = Types ? await TypesAsync(_catalog!.Value) : await CatalogsAsync();
+        if (version != _version) return new();
+        var names = rows.Select(x => x.Name).Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var capped = names.Length > limit;
+        return new()
+        {
+            Values = capped ? [] : names, Capped = capped, TotalDistinct = capped ? 0 : names.Length,
+            HasBlanks = rows.Any(x => string.IsNullOrWhiteSpace(x.Name))
+        };
+    }
+
+    private async Task PageChanged(ClayDataQuery query)
+    {
+        if (query.PageSize <= 0 || _sending || _busy || _entry == null) return;
+        var version = _version;
+        var revision = ++_queryRevision;
+        try
+        {
+            var fresh = _entry.Types ? await TypesAsync(_catalog!.Value) : await CatalogsAsync();
+            if (version != _version || revision != _queryRevision || _sending) return;
+            var parameters = new DynamicParameters();
+            var predicate = ClayCompositeSqlBuilder.Build(query.CompositeFilter, parameters, new HashSet<string> { "Name" });
+            HashSet<int>? keys = predicate == null ? null : await Lookup.FilterKeysAsync(_entry.Types,
+                _catalog is int id ? new CatalogKey(id) : null, predicate, parameters, _life.Token);
+            if (version != _version || revision != _queryRevision || _sending) return;
+            _filtered = keys == null ? null : fresh.Where(x => keys.Contains(x.Id)).ToArray();
+            if (_marked.Any(id => !fresh.Any(x => x.Id == id)))
+            {
+                _error = "Некоторые выбранные строки недоступны. Проверьте выбор.";
+                _marked.IntersectWith(fresh.Select(x => x.Id));
+            }
+            _rows = fresh;
+        }
+        catch (SqlException) { return; }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { return; }
+        _grid.PageSize = query.PageSize;
+        _page = Math.Clamp(query.PageNumber, 1, Math.Max(1, (VisibleRows.Length + _grid.PageSize - 1) / _grid.PageSize));
+        _desc = query.SortColumns.FirstOrDefault()?.Desc == true;
+    }
+
+    private void Mark(int id, bool value)
+    {
+        if (_sending || !_rows.Any(x => x.Id == id)) return;
+        if (value) _marked.Add(id);
+        else _marked.Remove(id);
+    }
+
+    private Task CancelAsync() => JS.InvokeVoidAsync("claySelectAdvancedSearch.close").AsTask();
+
+    private async Task SendAsync(int? id)
+    {
+        if (_busy || _sending || _entry == null || _rows.Length == 0 ||
+            _entry.Mode != (id.HasValue ? SearchMode.Single : SearchMode.Multiple)) return;
+        var version = _version;
+        _queryRevision++;
+        _sending = _options.Disabled = true;
+        var sent = false;
+        try
+        {
+            if (_entry.RequestId == null) throw new FormatException("Не задано окно для возврата выбора.");
+            var ids = id.HasValue ? new[] { id.Value } : _marked.Order().ToArray();
+            var fresh = _entry.Types ? await TypesAsync(_catalog!.Value) : await CatalogsAsync();
+            if (version != _version) return;
+            if (!ListEntry.CanSend(_rows, fresh, ids))
+                throw new FormatException("Список изменился. Обновите страницу и повторите выбор.");
+            object payload = id.HasValue ? id.Value : ids;
+            sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _life.Token, _entry.RequestId, payload);
+            if (!sent && version == _version) _error = "Не удалось передать выбор вызывающему окну.";
+        }
+        catch (FormatException e) { if (version == _version) _error = e.Message; }
+        catch (SqlException) { /* ClayErrorBar */ }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        catch (JSException) { if (version == _version) _error = "Вызывающее окно недоступно."; }
+        finally
+        {
+            if (version == _version)
+            {
+                _sending = sent;
+                _options.Disabled = sent || _entry?.Catalog != null;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _version++;
+        _life.Cancel();
+        _life.Dispose();
+    }
+}

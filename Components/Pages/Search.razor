@@ -15,12 +15,13 @@
 @inject IConfiguration Config
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject IDialogService Dialogs
 @implements IDisposable
 
-<ClaySearchPage Title="Справочник типов лиц" Class="themes-search-page">
+<ClaySearchPage Title="Справочник тем" Class="themes-search-page">
     @if (_busy)
     {
-        <MudProgressLinear Indeterminate="true" aria-label="Загрузка типов лиц" />
+        <MudProgressLinear Indeterminate="true" aria-label="Загрузка тем" />
     }
     else if (_warning != null)
     {
@@ -28,7 +29,7 @@
     }
     else if (_tree != null)
     {
-        <ClayTreePanel TreeLabel="Темы лиц">
+        <ClayTreePanel TreeLabel="Темы">
             <Tree>
                 <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" CustomStateStore="this" OnNodeClick="Select" OnNodeCollapsed="CollapsedAsync">
                     <NodeTemplate Context="node">
@@ -42,7 +43,7 @@
                             }
                             else if (_entry.Mode is SearchMode.Multiple or SearchMode.Hosted or SearchMode.Independent && item.CanReturn == 1 && id > 0)
                             {
-                                <span @onclick:stopPropagation="true">
+                                <span class="mr-2" @onclick:stopPropagation="true">
                                     <ClayCheckbox State="@_marks.Contains(id)" StateChanged="@(_ => Toggle(item))" Disabled="_sending" Label="@string.Empty" />
                                 </span>
                             }
@@ -51,7 +52,8 @@
                                 <MudIcon Icon="@Icons.Material.Filled.Check" Title="Назначено" />
                             }
                         }
-                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text">@node.Text</span>
+                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
+                              @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true">@node.Text</span>
                     </NodeTemplate>
                 </ClayTreeView>
             </Tree>
@@ -71,27 +73,25 @@
                     </ClayToolbar>
                     @if (_entry.Mode != SearchMode.Single)
                     {
-                        <MudText>Выбрано тем: @_marks.Ids.Length</MudText>
-                        @foreach (var id in _marks.Ids)
+                        <MudText Class="my-2">Выбрано тем: @_marks.Ids.Length</MudText>
+                        @if (_marks.Ids.Length > 0)
                         {
-                            @if (_rows.TryGetValue(id, out var marked))
-                            {
-                                <MudText>@marked.Name</MudText>
-                            }
+                            <ClayGrid TEntity="PersonTheme" Options="_markedGrid" Items="@MarkedRows">
+                                <ColumnDefs>
+                                    <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Тема" />
+                                </ColumnDefs>
+                                <Columns>
+                                    <ClayColumn TEntity="PersonTheme" ColumnId="1">
+                                        <CellTemplate><span title="@context.Item.Name">@context.Item.Name</span></CellTemplate>
+                                    </ClayColumn>
+                                </Columns>
+                            </ClayGrid>
                         }
                     }
                 }
                 @if (_requestUrl != null)
                 {
                     <MudLink Href="@_requestUrl" Target="_blank">Запрос на создание нового типа</MudLink>
-                }
-                @if (_selected is { } selected)
-                {
-                    <MudText Typo="Typo.h6">@selected.Text</MudText>
-                    @if (selected.RawId is int selectedId && selectedId > 0)
-                    {
-                        <MudText>Код темы лица: @selectedId</MudText>
-                    }
                 }
             </Details>
         </ClayTreePanel>
@@ -104,18 +104,23 @@
     private SearchEntry _entry = null!;
     private Dictionary<int, PersonTheme> _rows = [];
     private ThemeSelection _marks = null!;
+    private readonly ClayGridOptions _markedGrid = new()
+    {
+        Id = "marked-themes", ShowToolbar = false, ShowAddButton = false, ShowPagination = false,
+        AllowColumnReorder = false, AllowSorting = false, AutoHeight = true, Breakpoint = Breakpoint.None
+    };
+    private IEnumerable<PersonTheme> MarkedRows => _marks.Ids.Where(_rows.ContainsKey).Select(id => _rows[id]);
     private string? _requestUrl;
     private readonly ClayTreeOptions _options = new()
     {
-        TreeId = "person-themes", PanelTitle = "Темы лиц", AccessibleLabel = "Темы лиц",
+        TreeId = "person-themes", PanelTitle = "Темы", AccessibleLabel = "Темы",
         SelectSql = SQLQueries.SELECT_PersonThemeTree,
         Schema = new() { IdColumn = "Id", TextColumn = "Name", ParentColumn = "Parent" },
         HierarchyMode = ClayTreeHierarchyMode.ParentKey, ShowLines = true, PersistExpandedState = true,
-        ShowFilterToolbar = false, EmptyText = "Нет доступных тем лиц"
+        ShowFilterToolbar = false, EmptyText = "Нет доступных тем"
     };
     private ClayTreeView? _view;
     private PersonThemeTree? _tree;
-    private ClayTreeNode? _selected;
     private CancellationTokenSource? _pending;
     private bool _busy = true;
     private string? _warning;
@@ -130,12 +135,10 @@
         var token = _pending.Token;
         _busy = true;
         _tree = null;
-        _selected = null;
         _warning = null;
         try
         {
-            var entry = SearchEntry.Parse(new Uri(Navigation.Uri), Config.GetSection("Themes:ReturnOrigins")
-                .GetChildren().Select(x => x.Value ?? ""));
+            var entry = SearchEntry.Parse(new Uri(Navigation.Uri), Clayzor.Lib.Web.Controls.Services.ClayReturnOrigins.For(Config, "Themes"));
             _entry = entry;
             _sending = false;
             _requestUrl = entry.RequestUrl(Config["URI_UserMsg_form"]);
@@ -176,7 +179,6 @@
                 }
                 _rows = fresh.ToDictionary(x => x.Id);
                 token.ThrowIfCancellationRequested();
-                _selected = null;
                 return fresh;
             });
         }
@@ -186,7 +188,31 @@
         finally { if (!token.IsCancellationRequested) _busy = false; }
     }
 
-    private void Select(ClayTreeNode node) => _selected = node;
+    private bool _dialogOpen;
+
+    private async Task Select(ClayTreeNode node)
+    {
+        if (_dialogOpen || CurrentUser == null || node.RawId is not int id || !_rows.ContainsKey(id)) return;
+        if (_entry.Mode == SearchMode.Single)
+        {
+            if (id > 0 && _rows[id].CanReturn == 1) await SendAsync(id);
+            return;
+        }
+        if (_entry.Mode != SearchMode.Browse) return;
+        _dialogOpen = true;
+        try
+        {
+            var dialog = await Dialogs.ShowExAsync<AssignmentDialog>("Назначения", new DialogParameters
+            {
+                [nameof(AssignmentDialog.Actor)] = CurrentUser,
+                [nameof(AssignmentDialog.Catalog)] = _entry.CatalogId,
+                [nameof(AssignmentDialog.Theme)] = id == 0 ? null : id
+            }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, CloseButton = true, CloseOnEscapeKey = true,
+                FullWidth = true, MaxWidth = MaxWidth.Large });
+            await dialog.Result;
+        }
+        finally { _dialogOpen = false; }
+    }
 
     /// <inheritdoc />
     public void Dispose()
