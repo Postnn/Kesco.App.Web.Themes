@@ -1,0 +1,113 @@
+@page "/"
+@page "/Search"
+@page "/search.aspx"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Entities.Tree
+@using Kesco.App.Web.Themes.Services
+@using Microsoft.Data.SqlClient
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject DbManager Persons
+@implements IDisposable
+
+<ClaySearchPage Title="Справочник типов лиц">
+    @if (_busy)
+    {
+        <MudProgressLinear Indeterminate="true" aria-label="Загрузка типов лиц" />
+    }
+    else if (_warning != null)
+    {
+        <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warning = null)">@_warning</MudAlert>
+    }
+    else if (_tree != null)
+    {
+        <ClayTreePanel TreeLabel="Темы лиц">
+            <Tree>
+                <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" OnNodeClick="Select">
+                    <NodeTemplate Context="node">
+                        <span data-clay-tree-caption title="@node.Text">@node.Text</span>
+                    </NodeTemplate>
+                </ClayTreeView>
+            </Tree>
+            <Details>
+                @if (_selected is { } selected)
+                {
+                    <MudText Typo="Typo.h6">@selected.Text</MudText>
+                    @if (selected.RawId is int id && id > 0)
+                    {
+                        <MudText>Код темы лица: @id</MudText>
+                    }
+                }
+            </Details>
+        </ClayTreePanel>
+    }
+</ClaySearchPage>
+
+@code {
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    private Employee? CurrentUser { get; set; }
+    private readonly ClayTreeOptions _options = new()
+    {
+        TreeId = "person-themes", PanelTitle = "Темы лиц", AccessibleLabel = "Темы лиц",
+        SelectSql = SQLQueries.SELECT_PersonThemeTree,
+        Schema = new() { IdColumn = "Id", TextColumn = "Name", ParentColumn = "Parent" },
+        HierarchyMode = ClayTreeHierarchyMode.ParentKey, ShowLines = true, PersistExpandedState = false,
+        ShowFilterToolbar = false, EmptyText = "Нет доступных тем лиц"
+    };
+    private ClayTreeView? _view;
+    private PersonThemeTree? _tree;
+    private ClayTreeNode? _selected;
+    private CancellationTokenSource? _pending;
+    private bool _busy = true;
+    private string? _warning;
+
+    /// <inheritdoc />
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive) return;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = new();
+        var token = _pending.Token;
+        _busy = true;
+        _tree = null;
+        _selected = null;
+        _warning = null;
+        try
+        {
+            var entry = SearchEntry.Parse(new Uri(Navigation.Uri));
+            if (entry.Mode != SearchMode.Browse || entry.Add || entry.Selected.Length != 0 || entry.Search.Length != 0)
+                throw new FormatException("Этот режим пока доступен только в прежнем справочнике.");
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (string.IsNullOrWhiteSpace(login)) throw new FormatException("Не удалось подтвердить пользователя.");
+            CurrentUser ??= await Employee.GetCurrentWithRolesAsync(Users, login, token);
+            token.ThrowIfCancellationRequested();
+            if (CurrentUser is not { Id: > 0 }) throw new FormatException("Не удалось определить текущего сотрудника.");
+            var rows = await PersonTheme.ReadAsync(Persons, entry.CatalogId, token);
+            token.ThrowIfCancellationRequested();
+            _options.InitialExpandLevel = entry.CatalogId.HasValue ? 1 : 0;
+            _tree = new PersonThemeTree(rows, () => _view?.QuickSearchText ?? "", async ct =>
+            {
+                var fresh = await PersonTheme.ReadAsync(Persons, entry.CatalogId, ct);
+                token.ThrowIfCancellationRequested();
+                _selected = null;
+                return fresh;
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (FormatException error) { if (!token.IsCancellationRequested) _warning = error.Message; }
+        catch (SqlException) { /* Полное сообщение передано в ClayErrorBar через DbManager. */ }
+        finally { if (!token.IsCancellationRequested) _busy = false; }
+    }
+
+    private void Select(ClayTreeNode node) => _selected = node;
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _pending?.Cancel();
+        _pending?.Dispose();
+    }
+}
