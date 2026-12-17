@@ -1,0 +1,75 @@
+using System.Globalization;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace Kesco.App.Web.Themes.Services;
+
+/// <summary>Назначение окна поиска. Режим не предоставляет полномочий.</summary>
+public enum SearchMode
+{
+    /// <summary>Просмотр.</summary>
+    Browse,
+    /// <summary>Возврат одной темы.</summary>
+    Single,
+    /// <summary>Подтверждаемый выбор.</summary>
+    Multiple,
+    /// <summary>Независимые отметки.</summary>
+    Independent,
+    /// <summary>Выбор для чтения вызывающим окном.</summary>
+    Hosted,
+    /// <summary>Состав каталога.</summary>
+    Catalog,
+    /// <summary>Прямые назначения получателя.</summary>
+    Assignments
+}
+
+/// <summary>Разобранный адрес search.aspx. Получатель прав не является текущим сотрудником.</summary>
+public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? RecipientId, int? ClientId,
+    int[] Selected, string Search, bool Add)
+{
+    /// <summary>Разбирает только контракт поиска, не исполняя команды из URL.</summary>
+    public static SearchEntry Parse(Uri address)
+    {
+        var query = QueryHelpers.ParseQuery(address.Query);
+        if (query.Any(x => x.Value.Count != 1))
+            throw new FormatException("Параметр поиска передан несколько раз.");
+        foreach (var key in query.Keys)
+            if (key.ToLowerInvariant() is not ("catid" or "editcat" or "uid" or "themesrchmode" or
+                "return" or "selectedid" or "add" or "clid" or "search"))
+                throw new FormatException("Неподдерживаемый параметр поиска.");
+
+        string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
+        static int Code(string value, int minimum = 1) =>
+            int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id >= minimum
+                ? id : throw new FormatException("Неверный код в адресе справочника.");
+        bool Flag(string key) => Read(key)?.ToLowerInvariant() switch
+        {
+            null or "0" or "false" => false, "1" or "true" => true,
+            _ => throw new FormatException("Неверный признак режима поиска.")
+        };
+        var mode = Read("return") switch
+        {
+            null => SearchMode.Browse, "1" => SearchMode.Single, "2" => SearchMode.Multiple,
+            "3" => SearchMode.Independent, "4" => SearchMode.Hosted,
+            _ => throw new FormatException("Неизвестный режим возврата.")
+        };
+        int? catalog = Read("catID") is string cat ? Code(cat) : null;
+        int? recipient = Read("uid") is string uid ? Code(uid) : null;
+        var assignments = Flag("themesrchmode");
+        if (query.ContainsKey("editCat"))
+        {
+            if (Read("editCat") != "1" || catalog == null || recipient != null || assignments || mode != SearchMode.Independent)
+                throw new FormatException("Неоднозначный режим изменения каталога.");
+            mode = SearchMode.Catalog;
+        }
+        else if (assignments || recipient != null)
+        {
+            if (!assignments || recipient == null || catalog == null)
+                throw new FormatException("Не указан каталог или получатель прав.");
+            mode = SearchMode.Assignments;
+        }
+        var selected = Read("selectedid") is string ids
+            ? ids.Split(',').Select(x => Code(x.Trim(), assignments ? 0 : 1)).Distinct().ToArray() : [];
+        return new(mode, catalog, recipient, Read("clid") is string client ? Code(client, 0) : null,
+            selected, Read("search") ?? "", Flag("add"));
+    }
+}
