@@ -69,7 +69,13 @@ public sealed class PersonThemeTree : IClayTreeDataSource
     {
         ct.ThrowIfCancellationRequested();
         var parent = request.Parent;
-        if (parent == null && !_initial && await RefreshAsync(ct) is string error) return new([], error);
+        // После поиска ClayTree запрашивает дополнительные корни, в том числе при нуле совпадений.
+        // Все разрешённые пути уже переданы в LoadFilteredAsync.
+        if (parent == null && !_initial)
+        {
+            if (!string.IsNullOrWhiteSpace(_text())) return new([]);
+            if (await RefreshAsync(ct) is string error) return new([], error);
+        }
         _initial = false;
         return new(_levels[(int?)parent?.RawId].Select(x => Node(x, parent)).ToArray());
     }
@@ -78,6 +84,7 @@ public sealed class PersonThemeTree : IClayTreeDataSource
     public async Task<ClayTreeLoadResult> LoadFilteredAsync(string whereClause, DynamicParameters dp, int max,
         CancellationToken ct = default)
     {
+        _initial = false;
         var term = _text().Trim();
         if (term.Length == 0) return new([]);
         if (await RefreshAsync(ct) is string error) return new([], error);
