@@ -1,0 +1,5 @@
+@media (min-width: 651px) {
+    .themes-search-page > .clay-tree-panel-layout {
+        --clay-tree-pane-width: min(clamp(460px, 34%, 540px), calc(100% - var(--clay-tree-separator-width) - 240px));
+    }
+}

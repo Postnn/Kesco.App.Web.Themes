@@ -10,10 +10,14 @@
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
 @inject DbManager Persons
-@inject Clayzor.Lib.Web.Controls.Components.Tree.State.ClayTreeMemoryStateStore TreeStore
+@using Clayzor.Lib.Web.Controls.Components.Tree.State
+@implements IClayTreeStateStore
+@inject IConfiguration Config
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
 @implements IDisposable
 
-<ClaySearchPage Title="Справочник типов лиц">
+<ClaySearchPage Title="Справочник типов лиц" Class="themes-search-page">
     @if (_busy)
     {
         <MudProgressLinear Indeterminate="true" aria-label="Загрузка типов лиц" />
@@ -26,19 +30,67 @@
     {
         <ClayTreePanel TreeLabel="Темы лиц">
             <Tree>
-                <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" CustomStateStore="TreeStore" OnNodeClick="Select">
+                <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" CustomStateStore="this" OnNodeClick="Select" OnNodeCollapsed="CollapsedAsync">
                     <NodeTemplate Context="node">
-                        <span data-clay-tree-caption title="@node.Text">@node.Text</span>
+                        @if (node.RawId is int id && _rows.TryGetValue(id, out var item))
+                        {
+                            @if (_entry.Mode == SearchMode.Single && item.CanReturn == 1 && id > 0)
+                            {
+                                <span @onclick:stopPropagation="true">
+                                    <ClayButton Text="Выбрать тему" Icon="@Icons.Material.Filled.ArrowBack" Disabled="_sending" OnClick="@(() => SendAsync(id))" />
+                                </span>
+                            }
+                            else if (_entry.Mode is SearchMode.Multiple or SearchMode.Hosted or SearchMode.Independent && item.CanReturn == 1 && id > 0)
+                            {
+                                <span @onclick:stopPropagation="true">
+                                    <ClayCheckbox State="@_marks.Contains(id)" StateChanged="@(_ => Toggle(item))" Disabled="_sending" Label="@string.Empty" />
+                                </span>
+                            }
+                            else if (_entry.Mode is SearchMode.Assignments or SearchMode.Catalog && _marks.Contains(id))
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Check" Title="Назначено" />
+                            }
+                        }
+                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text">@node.Text</span>
                     </NodeTemplate>
                 </ClayTreeView>
             </Tree>
             <Details>
+                @if (_entry.Mode is SearchMode.Catalog or SearchMode.Assignments)
+                {
+                    <MudText>@(_entry.Mode == SearchMode.Catalog ? "Состав каталога" : "Мои прямые назначения") · только просмотр</MudText>
+                }
+                else if (_entry.Mode != SearchMode.Browse)
+                {
+                    <ClayToolbar>
+                        @if (_entry.Mode == SearchMode.Multiple && !_entry.Add)
+                        {
+                            <ClayToolbarButton Options="_ok" Disabled="_sending" OnClick="@(() => SendAsync(null))" />
+                        }
+                        <ClayToolbarButton Options="_cancel" Disabled="_sending" OnClick="CancelAsync" />
+                    </ClayToolbar>
+                    @if (_entry.Mode != SearchMode.Single)
+                    {
+                        <MudText>Выбрано тем: @_marks.Ids.Length</MudText>
+                        @foreach (var id in _marks.Ids)
+                        {
+                            @if (_rows.TryGetValue(id, out var marked))
+                            {
+                                <MudText>@marked.Name</MudText>
+                            }
+                        }
+                    }
+                }
+                @if (_requestUrl != null)
+                {
+                    <MudLink Href="@_requestUrl" Target="_blank">Запрос на создание нового типа</MudLink>
+                }
                 @if (_selected is { } selected)
                 {
                     <MudText Typo="Typo.h6">@selected.Text</MudText>
-                    @if (selected.RawId is int id && id > 0)
+                    @if (selected.RawId is int selectedId && selectedId > 0)
                     {
-                        <MudText>Код темы лица: @id</MudText>
+                        <MudText>Код темы лица: @selectedId</MudText>
                     }
                 }
             </Details>
@@ -49,6 +101,10 @@
 @code {
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     private Employee? CurrentUser { get; set; }
+    private SearchEntry _entry = null!;
+    private Dictionary<int, PersonTheme> _rows = [];
+    private ThemeSelection _marks = null!;
+    private string? _requestUrl;
     private readonly ClayTreeOptions _options = new()
     {
         TreeId = "person-themes", PanelTitle = "Темы лиц", AccessibleLabel = "Темы лиц",
@@ -78,21 +134,47 @@
         _warning = null;
         try
         {
-            var entry = SearchEntry.Parse(new Uri(Navigation.Uri));
-            if (entry.Mode != SearchMode.Browse || entry.Add || entry.Selected.Length != 0 || entry.Search.Length != 0)
-                throw new FormatException("Этот режим пока доступен только в прежнем справочнике.");
+            var entry = SearchEntry.Parse(new Uri(Navigation.Uri), Config.GetSection("Themes:ReturnOrigins")
+                .GetChildren().Select(x => x.Value ?? ""));
+            _entry = entry;
+            _sending = false;
+            _requestUrl = entry.RequestUrl(Config["URI_UserMsg_form"]);
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             if (string.IsNullOrWhiteSpace(login)) throw new FormatException("Не удалось подтвердить пользователя.");
             CurrentUser ??= await Employee.GetCurrentWithRolesAsync(Users, login, token);
             token.ThrowIfCancellationRequested();
             if (CurrentUser is not { Id: > 0 }) throw new FormatException("Не удалось определить текущего сотрудника.");
-            var rows = await PersonTheme.ReadAsync(Persons, entry.CatalogId, token);
+            if (entry.Mode == SearchMode.Assignments && entry.RecipientId != CurrentUser.Id)
+                throw new FormatException("Просмотр чужих назначений недоступен.");
+            async Task<PersonTheme[]> ReadAsync(CancellationToken ct)
+            {
+                var catalog = entry.Mode == SearchMode.Catalog ? null : entry.CatalogId;
+                var visible = ThemeSelection.Visible(await PersonTheme.ReadAsync(Persons, catalog, ct), entry.Mode);
+                token.ThrowIfCancellationRequested();
+                return visible;
+            }
+            var rows = await ReadAsync(token);
+            var initial = entry.Mode is SearchMode.Catalog or SearchMode.Assignments
+                ? await PersonTheme.MarksAsync(Persons, new(entry.CatalogId!.Value), CurrentUser, entry.Mode == SearchMode.Assignments, token)
+                : entry.Mode is SearchMode.Single or SearchMode.Browse ? [] : entry.Selected;
+            token.ThrowIfCancellationRequested();
+            _rows = rows.ToDictionary(x => x.Id);
+            _marks = new(entry.Mode, initial.Where(id => _rows.TryGetValue(id, out var row) &&
+                (entry.Mode is SearchMode.Catalog or SearchMode.Assignments || row.CanReturn == 1)));
             token.ThrowIfCancellationRequested();
             _options.TreeId = $"person-themes-{CurrentUser.Id}-{entry.ClientId}-{entry.CatalogId}";
-            _options.InitialExpandLevel = entry.CatalogId.HasValue ? 1 : 0;
+            _options.InitialExpandLevel = 0;
             _tree = new PersonThemeTree(rows, () => _view?.QuickSearchText ?? "", async ct =>
             {
-                var fresh = await PersonTheme.ReadAsync(Persons, entry.CatalogId, ct);
+                var fresh = await ReadAsync(ct);
+                if (entry.Mode is SearchMode.Catalog or SearchMode.Assignments)
+                {
+                    var current = await PersonTheme.MarksAsync(Persons, new(entry.CatalogId!.Value), CurrentUser,
+                        entry.Mode == SearchMode.Assignments, ct);
+                    token.ThrowIfCancellationRequested();
+                    _marks = new(entry.Mode, current.Intersect(fresh.Select(x => x.Id)));
+                }
+                _rows = fresh.ToDictionary(x => x.Id);
                 token.ThrowIfCancellationRequested();
                 _selected = null;
                 return fresh;
