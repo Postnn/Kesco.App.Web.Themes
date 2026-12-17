@@ -134,12 +134,18 @@ else
     private readonly CancellationTokenSource _life = new();
 
     private RenderFragment Caption(string text,string? visible,int? id,string key) => @<span title="@text">
-        @if (visible != null && id > 0 && Uri.TryCreate(Config[key],UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https")
+        @if (visible != null && id > 0 && EditorAddress(key) is string address)
         {
-            <a href="@QueryHelpers.AddQueryString(uri.AbsoluteUri,"id",id.Value.ToString())" target="_blank" rel="noopener">@text</a>
+            <a href="@QueryHelpers.AddQueryString(address, "id", id.Value.ToString())" target="_blank" rel="noopener">@text</a>
         }
         else { @text }
     </span>;
+
+    private string? EditorAddress(string key)
+    {
+        if (string.IsNullOrWhiteSpace(Config[key])) return key == "URI_catalog_form" ? "catalog.aspx" : "theme.aspx";
+        return Uri.TryCreate(Config[key], UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.AbsoluteUri : null;
+    }
 
     private IEnumerable<ThemeAssignment> PageRows
     {

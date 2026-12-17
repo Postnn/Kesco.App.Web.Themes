@@ -1,0 +1,88 @@
+@page "/catalog"
+@page "/catalog.aspx"
+@page "/theme"
+@page "/theme.aspx"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Entities.PersonTypes
+@using Clayzor.Lib.Web.DBSelect.PersonTypes
+@using Kesco.App.Web.Themes.Services
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject PersonTypeLookup Lookup
+@inject IJSRuntime JS
+@inject IDialogService Dialogs
+@inject DbManager Persons
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+<ClaySearchPage Title="@(_byTheme ? "Каталоги темы" : "Состав каталога")" Class="themes-search-page">
+    <Commands>
+        <div class="d-flex align-center gap-2">
+            <ClayButton Text="Обновить" Icon="@Icons.Material.Filled.Refresh" Disabled="@(_loading || _changing)" OnClick="RefreshAsync" />
+            <ClayToolbarButton Options="_close" Disabled="_changing" OnClick="CloseAsync" />
+        </div>
+    </Commands>
+    <ChildContent>
+        @if (_source != null && InitialCatalog == null)
+        {
+            <div class="theme-list-catalog mb-2">
+                <ClaySelect @key="_source" TItem="PersonTypeOption" TValue="int?" DataSource="_source" Options="_selector"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" Value="_id" ValueChanged="ChooseAsync" />
+            </div>
+        }
+        @if (_warning != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warning = null)">@_warning</MudAlert>
+        }
+        @if (_loading || _changing)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        @if (_loaded && _byTheme)
+        {
+            <ClayGrid TEntity="ThemeMembership" Items="@SortedRows" Options="_grid" OnQueryChanged="Sort">
+                <ColumnDefs>
+                    <ClayColumnDef ColumnId="1" SqlName="TypeId" DisplayName="Включена" />
+                    <ClayColumnDef ColumnId="2" SqlName="Catalog" DisplayName="Каталог" />
+                </ColumnDefs>
+                <Columns>
+                    <ClayColumn TEntity="ThemeMembership" ColumnId="1">
+                        <CellTemplate>@Mark(context.Item)</CellTemplate>
+                    </ClayColumn>
+                    <ClayColumn TEntity="ThemeMembership" ColumnId="2">
+                        <CellTemplate><span title="@context.Item.Catalog">@context.Item.Catalog</span></CellTemplate>
+                    </ClayColumn>
+                </Columns>
+            </ClayGrid>
+        }
+        else if (_loaded && _tree != null)
+        {
+            <ClayTreePanel TreeLabel="Темы">
+                <Tree>
+                    <ClayTreeView @key="_tree" @ref="_view" Options="_options" DataSource="_tree">
+                        <NodeTemplate Context="node">
+                            @if (node.RawId is int id && _pairs.TryGetValue(id, out var pair))
+                            {
+                                <span class="mr-2" @onclick:stopPropagation="true">@Mark(pair)</span>
+                            }
+                            <button type="button" class="clay-tree-node-text text-left" data-clay-tree-caption title="@node.Text"
+                                    @onclick="@(() => RightsAsync(node))" @onclick:stopPropagation="true">@node.Text</button>
+                        </NodeTemplate>
+                    </ClayTreeView>
+                </Tree>
+                <Details>
+                    <MudText Typo="Typo.h6">@_caption</MudText>
+                    <MudText>Включено тем: @_pairs.Values.Count(x => x.TypeId.HasValue)</MudText>
+                </Details>
+            </ClayTreePanel>
+        }
+    </ChildContent>
+</ClaySearchPage>
+
+@code {
+    private RenderFragment Mark(ThemeMembership pair) => @<span title="@(_byTheme ? pair.Catalog : pair.Theme)">
+        <ClayCheckbox @key="pair" Label="" State="@pair.TypeId.HasValue" Disabled="@(_changing || !CanEdit(pair))"
+            StateChanged="@(value => ChangeAsync(pair, value == true))" />
+    </span>;
+}
