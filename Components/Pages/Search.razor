@@ -10,6 +10,7 @@
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Auth
 @inject DbManager Persons
+@inject Clayzor.Lib.Web.Controls.Components.Tree.State.ClayTreeMemoryStateStore TreeStore
 @implements IDisposable
 
 <ClaySearchPage Title="Справочник типов лиц">
@@ -25,7 +26,7 @@
     {
         <ClayTreePanel TreeLabel="Темы лиц">
             <Tree>
-                <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" OnNodeClick="Select">
+                <ClayTreeView @ref="_view" @key="_tree" Options="_options" DataSource="_tree" CustomStateStore="TreeStore" OnNodeClick="Select">
                     <NodeTemplate Context="node">
                         <span data-clay-tree-caption title="@node.Text">@node.Text</span>
                     </NodeTemplate>
@@ -53,7 +54,7 @@
         TreeId = "person-themes", PanelTitle = "Темы лиц", AccessibleLabel = "Темы лиц",
         SelectSql = SQLQueries.SELECT_PersonThemeTree,
         Schema = new() { IdColumn = "Id", TextColumn = "Name", ParentColumn = "Parent" },
-        HierarchyMode = ClayTreeHierarchyMode.ParentKey, ShowLines = true, PersistExpandedState = false,
+        HierarchyMode = ClayTreeHierarchyMode.ParentKey, ShowLines = true, PersistExpandedState = true,
         ShowFilterToolbar = false, EmptyText = "Нет доступных тем лиц"
     };
     private ClayTreeView? _view;
@@ -87,6 +88,7 @@
             if (CurrentUser is not { Id: > 0 }) throw new FormatException("Не удалось определить текущего сотрудника.");
             var rows = await PersonTheme.ReadAsync(Persons, entry.CatalogId, token);
             token.ThrowIfCancellationRequested();
+            _options.TreeId = $"person-themes-{CurrentUser.Id}-{entry.ClientId}-{entry.CatalogId}";
             _options.InitialExpandLevel = entry.CatalogId.HasValue ? 1 : 0;
             _tree = new PersonThemeTree(rows, () => _view?.QuickSearchText ?? "", async ct =>
             {
