@@ -26,15 +26,40 @@ public enum SearchMode
 public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? RecipientId, int? ClientId,
     int[] Selected, string Search, bool Add)
 {
+    /// <summary>Фиксированное раскрытие, включая явный сброс.</summary>
+    public string? FixedTree { get; init; }
+    /// <summary>Раскрытие при отсутствии параметра в БД.</summary>
+    public string? FallbackTree { get; init; }
+    /// <summary>Идентификатор вызова ClaySelect.</summary>
+    public string? RequestId { get; init; }
+
+    /// <summary>Ссылка на шаблон обращения. Значения из адреса кодируются один раз.</summary>
+    public string? RequestUrl(string? configured)
+    {
+        if (!Uri.TryCreate(configured, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https")) return null;
+        var values = new Dictionary<string, string?> { ["Priority"]="2", ["Type"]="3", ["PatternMsg"]="personTypeRequest" };
+        if (RequestText != null)
+        {
+            if (RequestCode == null) values["PatternMsg"] += "1";
+            values["p0"] = RequestCode ?? RequestText;
+            if (RequestCode != null) values["p1"] = RequestText;
+        }
+        return QueryHelpers.AddQueryString(url.AbsoluteUri, values);
+    }
+
+    private string? RequestText { get; init; }
+    private string? RequestCode { get; init; }
+
     /// <summary>Разбирает только контракт поиска, не исполняя команды из URL.</summary>
-    public static SearchEntry Parse(Uri address)
+    public static SearchEntry Parse(Uri address, IEnumerable<string>? trustedOrigins = null)
     {
         var query = QueryHelpers.ParseQuery(address.Query);
         if (query.Any(x => x.Value.Count != 1))
             throw new FormatException("Параметр поиска передан несколько раз.");
         foreach (var key in query.Keys)
             if (key.ToLowerInvariant() is not ("catid" or "editcat" or "uid" or "themesrchmode" or
-                "return" or "selectedid" or "add" or "clid" or "search"))
+                "return" or "selectedid" or "themetreetemplate" or "_themetreetemplate" or
+                "pid" or "ptext" or "requestid" or "returnorigin" or "returnack" or "add" or "clid" or "search"))
                 throw new FormatException("Неподдерживаемый параметр поиска.");
 
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
@@ -67,9 +92,25 @@ public sealed record SearchEntry(SearchMode Mode, int? CatalogId, int? Recipient
                 throw new FormatException("Не указан каталог или получатель прав.");
             mode = SearchMode.Assignments;
         }
-        var selected = Read("selectedid") is string ids
+        var request = Read("requestId");
+        var origin = Read("returnOrigin");
+        if (request != null || origin != null || Read("returnAck") != null)
+        {
+            if (mode is not (SearchMode.Single or SearchMode.Multiple) || Flag("add") ||
+                request?.Length != 32 || !Guid.TryParseExact(request, "N", out _) ||
+                Read("returnAck") is not (null or "1") || origin == null ||
+                (origin != address.GetLeftPart(UriPartial.Authority) && trustedOrigins?.Contains(origin) != true) ||
+                !Uri.TryCreate(origin, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https") ||
+                target.GetLeftPart(UriPartial.Authority) != origin || target.UserInfo.Length != 0)
+                throw new FormatException("Не подтверждён адрес вызывающего окна.");
+        }
+        var selected = Read("selectedid") is { Length: > 0 } ids
             ? ids.Split(',').Select(x => Code(x.Trim(), assignments ? 0 : 1)).Distinct().ToArray() : [];
         return new(mode, catalog, recipient, Read("clid") is string client ? Code(client, 0) : null,
-            selected, Read("search") ?? "", Flag("add"));
+            selected, Read("search") ?? "", Flag("add"))
+        {
+            RequestText = Read("pText"), RequestCode = Read("pID"),
+            FixedTree = Read("ThemeTreeTemplate"), FallbackTree = Read("_ThemeTreeTemplate"), RequestId = request
+        };
     }
 }

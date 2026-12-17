@@ -34,6 +34,9 @@ DbManager NamedDatabase(IServiceProvider scope, string name) =>
         impersonationIdentityResolver: () => ClaySqlWindowsIdentity.ResolveAsync(scope));
 builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabase(scope, "DS_user"));
 builder.Services.AddKeyedScoped<DbManager>("DS_person", (scope, _) => scope.GetRequiredService<DbManager>());
+builder.Services.AddScoped<Clayzor.Lib.Entities.PersonTypes.PersonTypeLookup>();
+builder.Services.AddTransient(sp => new Clayzor.Lib.Web.DBSelect.PersonTypes.ThemeEmployeeSource(
+    sp.GetRequiredKeyedService<DbManager>("DS_user")));
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
