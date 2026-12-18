@@ -4,6 +4,11 @@
     }
 }
 
+.themes-search-page button.clay-tree-node-text[data-clay-tree-caption] {
+    display: block;
+    text-align: left;
+}
+
 .theme-list-choice {
     color: var(--mud-palette-primary);
     text-align: left;
