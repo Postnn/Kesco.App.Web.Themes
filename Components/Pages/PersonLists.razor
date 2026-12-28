@@ -81,7 +81,7 @@
 
 @code {
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "OK", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private readonly ClaySelectOptions _options = new() { Label = "Каталог", LabelPlacement = ClayLabelPlacement.Left, AutoSelectSingle = true };
     private readonly ClayGridOptions _grid = new() { Id = "person-catalogs", Breakpoint = Breakpoint.None, AllowColumnReorder = false, PageSize = 10, AutoHeight = true, ShowToolbar = false, ShowAddButton = false };

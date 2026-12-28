@@ -14,7 +14,7 @@ namespace Kesco.App.Web.Themes.Components.Pages;
 /// <summary>Управление прямыми правами в текущей области поиска.</summary>
 public partial class Filter
 {
-    private readonly ClayToolbarButtonOptions _save = new() { Text="Сохранить", Icon=Icons.Material.Filled.Save };
+    private readonly ClayToolbarButtonOptions _save = new() { Text="OK", Icon=Icons.Material.Filled.Check, Color=Color.Primary, Variant=Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text="Отмена", Icon=Icons.Material.Filled.Close };
     private bool _saved, _single, _delegate, _finished, _mayDelegate;
     private GrantScope? SelectedScope => _catalog is int c && _theme is int t && (c > 0 || t > 0) ? new(c,t) : null;
@@ -149,7 +149,7 @@ public partial class Filter
             }
         }
         catch (FormatException error) { if (version == _version) _error = error.Message; }
-        catch (SqlException) { if (version == _version) { _loaded=false; _error="Обновите список перед повторной операцией."; } }
+        catch (SqlException) { if (version == _version) { _loaded=false; _error=null; } }
         catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
         finally
         {

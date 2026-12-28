@@ -15,6 +15,7 @@
 
 <MudDialog>
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <MudText Class="mb-2" Typo="Typo.subtitle2">@Caption</MudText>
         <ClayEditorFocusScope Label="Получатель прав" Ready="@(!_loading)" AdvanceOnEnter="true">
             <ClaySelect @key="_fieldVersion" TItem="Employee" TValue="int?" DataSource="Employees" Options="_options"
@@ -62,8 +63,8 @@
         }
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_cancel" Disabled="_saving" OnClick="Cancel" />
-        <ClayToolbarButton Options="_ok" Disabled="@(_saving || _loading || _snapshot == null || !Modified)" OnClick="SaveAsync" />
+        <ClayDialogActions OnConfirm="SaveAsync" ConfirmDisabled="@(_saving || _loading || _snapshot == null || !Modified)"
+                           OnCancel="Cancel" CancelDisabled="_saving" />
     </DialogActions>
 </MudDialog>
 
@@ -82,8 +83,6 @@
     [Parameter] public Employee? Recipient { get; set; }
 
     private readonly ClaySelectOptions _options = new() { Label="Сотрудник", AlwaysShowAdvancedSearch=true, AutoSelectSingle=true };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text="Отмена", Icon=Icons.Material.Filled.Close };
-    private readonly ClayToolbarButtonOptions _ok = new() { Text="ОК", Icon=Icons.Material.Filled.Check };
     private readonly ClayTreeOptions _treeOptions = new()
     {
         TreeId="grant-themes", SelectSql=SQLQueries.SELECT_PersonThemeTree, AccessibleLabel="Темы каталога",
@@ -237,7 +236,7 @@
             if (!token.IsCancellationRequested) Dialog.Close(DialogResult.Ok(_target.Value));
         }
         catch (FormatException error) { _error=error.Message; }
-        catch (SqlException) { _snapshot=null; _error="Перед повтором закройте окно и перечитайте назначения."; }
+        catch (SqlException) { _snapshot=null; _error=null; }
         catch (OperationCanceledException) when(token.IsCancellationRequested) { }
         finally { _saving=_options.Disabled=false; }
     }

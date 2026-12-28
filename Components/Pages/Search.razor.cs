@@ -13,7 +13,7 @@ namespace Kesco.App.Web.Themes.Components.Pages;
 public partial class Search
 {
     private readonly SemaphoreSlim _writes = new(1,1);
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check };
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "OK", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private bool _sending, _collapsing;
     private PersonThemeTree? _initializedTree;
