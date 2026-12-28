@@ -40,3 +40,5 @@
     min-width: 0;
     flex: 1;
 }
+
+.clay-tree-node-row:has([data-theme-unavailable="yes"]) > input[type=checkbox] { display: none; }

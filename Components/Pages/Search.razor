@@ -47,18 +47,12 @@ else
                                     <ClayButton Text="Выбрать тему" Icon="@Icons.Material.Filled.ArrowBack" Disabled="_sending" OnClick="@(() => SendAsync(id))" />
                                 </span>
                             }
-                            else if (_entry.Mode is SearchMode.Multiple or SearchMode.Hosted or SearchMode.Independent && item.CanReturn == 1 && id > 0)
-                            {
-                                <span class="mr-2" @onclick:stopPropagation="true">
-                                    <ClayCheckbox State="@_marks.Contains(id)" StateChanged="@(_ => Toggle(item))" Disabled="_sending" Label="@string.Empty" />
-                                </span>
-                            }
                             else if (_entry.Mode is SearchMode.Assignments && _marks.Contains(id))
                             {
                                 <MudIcon Icon="@Icons.Material.Filled.Check" Title="Назначено" />
                             }
                         }
-                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text" @ondblclick="@(() => ConfirmTheme(node))"
+                        <span data-theme-unavailable="@(node.RawId is not int code || code <= 0 || !_rows.TryGetValue(code, out var theme) || theme.CanReturn != 1 ? "yes" : null)" class="clay-tree-node-text" data-clay-tree-caption title="@node.Text" @ondblclick="@(() => ConfirmTheme(node))"
                               @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true">@node.Text</span>
                     </NodeTemplate>
                 </ClayTreeView>
@@ -176,6 +170,15 @@ else
             _marks = new(entry.Mode, initial.Where(id => _rows.TryGetValue(id, out var row) &&
                 (entry.Mode is SearchMode.Assignments || row.CanReturn == 1)));
             token.ThrowIfCancellationRequested();
+            _options.SelectionMode = entry.Mode is SearchMode.Multiple or SearchMode.Hosted or SearchMode.Independent
+                ? ClayTreeSelectionMode.Multiple : ClayTreeSelectionMode.Single;
+            _options.IsChecked = node => node.RawId is int id && _marks.Contains(id);
+            _options.ToggleCheckedAsync = node =>
+            {
+                if (entry == _entry && node.RawId is int id && id > 0 && _rows.TryGetValue(id, out var item) && item.CanReturn == 1)
+                    Toggle(item);
+                return InvokeAsync(StateHasChanged);
+            };
             _options.TreeId = $"person-themes-{CurrentUser.Id}-{entry.ClientId}-{entry.CatalogId}";
             _options.InitialExpandLevel = 0;
             _tree = new PersonThemeTree(rows, () => _view?.QuickSearchText ?? "", async ct =>
