@@ -70,8 +70,11 @@ public partial class Search
             var fresh = ThemeSelection.Visible(await PersonTheme.ReadAsync(Persons, entry.CatalogId, token), entry.Mode);
             token.ThrowIfCancellationRequested();
             if (ids.Any(key => key <= 0 || !_rows.TryGetValue(key, out var old) ||
-                !fresh.Any(x => x.Id == key && x.Name == old.Name && x.CanReturn == 1)))
+                !fresh.Any(x => x.Id == key && x.Name == old.Name && x.L == old.L && x.R == old.R && x.CanReturn == 1)))
                 throw new FormatException("Выбранные темы изменились или недоступны. Обновите дерево.");
+            if (entry.Mode == SearchMode.Multiple && ids.Any(i => ids.Any(j =>
+                _rows[i].L < _rows[j].L && _rows[i].R > _rows[j].R)))
+                throw new FormatException("Уберите родительский или дочерний узел.");
             var payload = SearchEntry.Payload(entry.ReturnFormat, id, ids, key => _rows[key].Name);
             sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, entry.RequestId, payload);
             if (!sent && !token.IsCancellationRequested)

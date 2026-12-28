@@ -58,7 +58,7 @@ else
                                 <MudIcon Icon="@Icons.Material.Filled.Check" Title="Назначено" />
                             }
                         }
-                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
+                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text" @ondblclick="@(() => ConfirmTheme(node))"
                               @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true">@node.Text</span>
                     </NodeTemplate>
                 </ClayTreeView>
@@ -171,6 +171,8 @@ else
                 : entry.Mode is SearchMode.Single or SearchMode.Browse ? [] : entry.Selected;
             token.ThrowIfCancellationRequested();
             _rows = rows.ToDictionary(x => x.Id);
+            if (entry.Mode == SearchMode.Multiple && initial.Any(id => !_rows.TryGetValue(id, out var item) || item.CanReturn != 1))
+                throw new FormatException("Не все выбранные темы доступны.");
             _marks = new(entry.Mode, initial.Where(id => _rows.TryGetValue(id, out var row) &&
                 (entry.Mode is SearchMode.Assignments || row.CanReturn == 1)));
             token.ThrowIfCancellationRequested();
@@ -197,6 +199,10 @@ else
         finally { if (!token.IsCancellationRequested) _busy = false; }
     }
 
+    private Task ConfirmTheme(ClayTreeNode node) =>
+        _entry.Mode == SearchMode.Single && node.RawId is int id && id > 0 &&
+        _rows.TryGetValue(id, out var row) && row.CanReturn == 1 ? SendAsync(id) : Task.CompletedTask;
+
     private bool _dialogOpen;
 
     private async Task Select(ClayTreeNode node)
@@ -204,7 +210,7 @@ else
         if (_dialogOpen || CurrentUser == null || node.RawId is not int id || !_rows.ContainsKey(id)) return;
         if (_entry.Mode == SearchMode.Single)
         {
-            if (id > 0 && _rows[id].CanReturn == 1) await SendAsync(id);
+            // Обычное нажатие перемещает фокус. Подтверждение — стрелкой или двойным щелчком.
             return;
         }
         if (_entry.Mode != SearchMode.Browse) return;
